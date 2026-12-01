@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 124" width="120" height="124" role="img" aria-label="ChatStat">
+<title>ChatStat</title>
+<path d="M30 12 H90 A22 22 0 0 1 112 34 V70 A22 22 0 0 1 90 92 H54 L30 112 V92 A22 22 0 0 1 8 70 V34 A22 22 0 0 1 30 12 Z" fill="#FFFFFF"/>
+<path d="M24 60 C40 59 49 56 57 43 C62 34 69 31 75 37 C81 43 89 44 97 44 C89 49 80 52 71 63 C65 71 57 75 51 69 C45 63 35 61 24 60 Z" fill="none" stroke="#12355B" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="68" cy="33.5" r="6" fill="#F2A541"/>
+</svg>
