@@ -245,7 +245,7 @@ set QT_QPA_PLATFORM=offscreen
 python -m pytest -q
 ```
 
-(PowerShell: `$env:QT_QPA_PLATFORM = "offscreen"`.) The 356 tests need no instrument or API key and passed with the versions in `requirements-lock.txt`. Each smoke script in `examples/smoke/` prints `SMOKE PASS`. `smoke_analysis_tools.py` reads the demo session that PSTrace installs, which is not included here; without it the script prints `SMOKE SKIP`.
+(PowerShell: `$env:QT_QPA_PLATFORM = "offscreen"`.) The 1105 automated tests (collected at commit 135bf76) need no instrument or API key. Run them with the versions in `requirements-lock.txt`. Each smoke script in `examples/smoke/` prints `SMOKE PASS`. `smoke_analysis_tools.py` reads the demo session that PSTrace installs, which is not included here; without it the script prints `SMOKE SKIP`.
 
 ## Known limitations
 

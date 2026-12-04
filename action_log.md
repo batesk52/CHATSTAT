@@ -12,6 +12,13 @@ Task tracking for this repository.
 
 ## Completed
 
+[x | Session | 2026-12-04 16:28] Clean test environment from the lock file
+  - Completed: `.venv` (gitignored) built from `requirements-lock.txt` plus pytest 9.1.1 and PyYAML 6.0.4 on Python 3.13.5; mcp 1.27.2; `pip check` clean. At 135bf76, run with the user site hidden (`PYTHONNOUSERSITE=1`): 1102 passed, 1 failed, 1 skipped, 1 xfailed (1105), in two full runs. The 30 MCP test failures seen with mcp 2.3.0 from the user site are gone.
+  - Left off: `tests/gui/test_mcp_server_window.py::test_a_clean_client_exit_mid_wait_takes_the_banner_down` depends on timing: it failed in both full runs (one with `QT_QPA_PLATFORM=offscreen`, one with a real display) and 3 of 3 alone offscreen; alone with a real display it passed 2 of 3; in its own file 21 of 21. The README tells users to run the suite offscreen, which is the setting where it fails.
+  - Next: make that test independent of timing (Karl's call), then rerun; do not claim that every test passes until then.
+
+- [x | Session | 2026-12-04] README.md - The test count in "Running the tests" is now 1105 automated tests (collected at commit 135bf76 with `python -m pytest --collect-only -q`, clean working tree), replacing the stale 356, and the sentence no longer says the tests passed. A full run on one desktop at the same commit gave 1073 passed, 30 failed, 1 skipped, 1 xfailed. All 30 failures are in `tests/agent/test_mcp_server.py` (14) and `tests/gui/test_mcp_server_window.py` (16), with `AttributeError: 'Server' object has no attribute 'list_tools'`; that Python had `mcp` 2.3.0 installed, and `requirements.txt` pins `mcp>=1.27,<2` (lock: 1.27.2), so the cause is most likely the package version, not the code. A run in the locked environment has not been done. The README edit was made in the working tree on 2026-12-04.
+
 - [x | Session | 2026-12-01] docs/logo/, README.md - Logo added (branch docs/logo). A cyclic voltammogram inside a chat bubble, with the name beside it. `docs/logo/` holds a light and a dark version (`chatstat_logo.svg`, `chatstat_logo_dark.svg`), the icon alone (`chatstat_icon.svg`, `chatstat_icon_dark.svg`) and PNG copies. The letters are shapes, not live text, so the files look the same on every computer. The README shows the logo at the top and picks the dark version in a dark theme. Colours: navy #12355B, teal #17A398, amber #F2A541. The application window has no icon yet.
 
 - [x | Session | 2026-11-22] src/agent/ecsa_files.py, src/agent/cv_currents.py, src/agent/vendor_analysis.py, src/agent/engine_adapter.py, src/agent/agent_worker.py, src/gui/main_window.py, docs, tests - Fixes from the first MCP bench check on the instrument (branch fix/bench-check-findings, pull request 11, merged 2026-11-22 as 878aa2f)
