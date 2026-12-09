@@ -279,6 +279,39 @@ class ConnectionPanel(QGroupBox):
 # =======================================================================
 
 
+def _combo_label(value: Any) -> str:
+    """Text for a combo item: integral numbers without a trailing .0."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _find_combo_value(combo: QComboBox, value: Any) -> int:
+    """Index of ``value`` in ``combo`` by text, then by numeric data.
+
+    ``findText(str(10.0))`` misses the bandwidth item labelled ``"10"``,
+    so numbers are also compared against each item's data and label.
+    """
+    idx = combo.findText(str(value))
+    if idx >= 0:
+        return idx
+    idx = combo.findText(_combo_label(value))
+    if idx >= 0:
+        return idx
+    try:
+        target = float(value)
+    except (TypeError, ValueError):
+        return -1
+    for i in range(combo.count()):
+        for candidate in (combo.itemData(i), combo.itemText(i)):
+            try:
+                if float(candidate) == target:
+                    return i
+            except (TypeError, ValueError):
+                continue
+    return -1
+
+
 class TechniquePanel(QGroupBox):
     """Technique selection with dynamic parameter fields.
 
@@ -451,9 +484,13 @@ class TechniquePanel(QGroupBox):
             elif isinstance(widget, QSpinBox):
                 widget.setValue(int(value))
             elif isinstance(widget, QComboBox):
-                idx = widget.findText(str(value))
-                if idx >= 0:
-                    widget.setCurrentIndex(idx)
+                idx = _find_combo_value(widget, value)
+                if idx < 0 and value is not None:
+                    # A value the ladder does not list (an agent run may
+                    # use one): show it rather than a stale selection.
+                    widget.addItem(_combo_label(value), value)
+                    idx = widget.count() - 1
+                widget.setCurrentIndex(idx)
 
     def refresh_presets(
         self,

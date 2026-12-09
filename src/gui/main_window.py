@@ -531,6 +531,16 @@ class MainWindow(QMainWindow):
             self._plot_container.on_data_point(data_point)
 
     @pyqtSlot(str)
+    def _show_agent_run_settings(self, config) -> None:
+        """Show an agent-started run's technique and settings in the panel.
+
+        The agent starts runs without the Technique panel, which otherwise
+        keeps showing whatever the person last picked. Called on the GUI
+        thread right after the run starts.
+        """
+        self._tech_panel.set_technique(config.technique)
+        self._tech_panel.set_params(config.params)
+
     def _on_technique_preview(self, technique: str) -> None:
         """Preview the selected technique on a pristine scratch tab.
 
@@ -715,6 +725,7 @@ class MainWindow(QMainWindow):
                 if connection is self._connection
                 else None
             ),
+            on_agent_run_started=self._show_agent_run_settings,
         )
         # The agent picks electrode setups by name from the same store as
         # the Setup row (read on every call, so a setup saved in the GUI
