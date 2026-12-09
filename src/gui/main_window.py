@@ -394,6 +394,10 @@ class MainWindow(QMainWindow):
         # True only while a run is actively writing to _plot_container;
         # gates closing/repreviewing the recording tab out from under it.
         self._run_in_progress = False
+        # Settings of an agent run the engine accepted but has not started
+        # yet; shown in the Technique panel on measurement_started, dropped
+        # on measurement_error (see _show_agent_run_settings).
+        self._pending_agent_config: Optional[TechniqueConfig] = None
         self._plot_container: Optional[EISPlotContainer] = None
         self._scratch_container: Optional[EISPlotContainer] = None
         # Seed one scratch tab so the app opens with a plot and the
@@ -530,16 +534,66 @@ class MainWindow(QMainWindow):
         if self._plot_container is not None:
             self._plot_container.on_data_point(data_point)
 
-    def _show_agent_run_settings(self, config) -> None:
-        """Show an agent-started run's technique and settings in the panel.
+    def _show_agent_run_settings(self, config: TechniqueConfig) -> None:
+        """Remember an agent run's settings until the run really starts.
 
         The agent starts runs without the Technique panel, which otherwise
-        keeps showing whatever the person last picked. Called on the GUI
-        thread right after the run starts. Values the dropdowns do not
-        list are added, because the instrument is running them.
+        keeps showing whatever the person last picked. The adapter calls
+        this on the GUI thread once the engine has accepted the start, but
+        the engine builds the script on its own thread and can still fail
+        (``measurement_error``). So the panel changes only on
+        ``measurement_started`` (:meth:`_apply_pending_agent_settings`);
+        a run that never started never replaces the person's settings.
         """
-        self._tech_panel.set_technique(config.technique)
-        self._tech_panel.set_params(config.params, add_unlisted=True)
+        self._pending_agent_config = config
+
+    def _apply_pending_agent_settings(self, technique: str) -> None:
+        """Show the started agent run's technique and settings in the panel.
+
+        Called at the end of :meth:`_on_measurement_started`, after
+        ``_run_in_progress`` is set, so the technique change does not
+        touch the plot tabs. Values the panel cannot show (for example a
+        current range its list does not hold) are named in the status bar
+        and the field keeps its old value. Display only: a failure is
+        logged and never affects the run.
+        """
+        config = self._pending_agent_config
+        if config is None:
+            return
+        sender = self.sender()
+        agent_engine = getattr(self, "_agent_engine", None)
+        if sender is not None and sender is not agent_engine:
+            # Mock mode: another engine started (the person's own run).
+            return
+        self._pending_agent_config = None
+        try:
+            started = (technique or "").lower()
+            if config.technique.lower() != started:
+                logger.warning(
+                    "Agent settings for %s not shown: %s started",
+                    config.technique, technique,
+                )
+                return
+            self._tech_panel.set_technique(config.technique)
+            if self._tech_panel.selected_technique() != started:
+                logger.warning(
+                    "Technique panel has no %s; agent settings not shown",
+                    started,
+                )
+                return
+            skipped = self._tech_panel.set_params(config.params)
+            self._tech_panel.clear_preset_selection()
+            if skipped:
+                shown = ", ".join(
+                    f"{name}={config.params[name]}" for name in skipped
+                )
+                self.statusBar().showMessage(
+                    f"Measurement started: {started.upper()} (agent). "
+                    f"The Technique panel cannot show {shown}; those "
+                    "fields keep their old values."
+                )
+        except Exception:  # noqa: BLE001 - display only, never fatal
+            logger.exception("Could not show agent run settings")
 
     @pyqtSlot(str)
     def _on_technique_preview(self, technique: str) -> None:
@@ -1646,6 +1700,7 @@ class MainWindow(QMainWindow):
             f"Measurement started: {technique.upper()}"
         )
         logger.info("Measurement started: %s", technique)
+        self._apply_pending_agent_settings(technique)
 
     @pyqtSlot(object)
     def _on_measurement_finished(
@@ -1740,6 +1795,11 @@ class MainWindow(QMainWindow):
         """Handle measurement_error signal from engine."""
         # The run has terminated: release the recording tab for closing.
         self._run_in_progress = False
+        # An agent run that failed before it started (for example script
+        # generation) must not replace the person's panel settings.
+        sender = self.sender()
+        if sender is None or sender is getattr(self, "_agent_engine", None):
+            self._pending_agent_config = None
         # Consume agent attribution FIRST (every termination emits
         # exactly one of finished/error, so the flag must be taken on
         # both paths). An agent-driven run's error is already returned

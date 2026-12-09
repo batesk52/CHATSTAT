@@ -1071,9 +1071,11 @@ class EngineAdapter:
                 agent opens the port directly, not through the
                 window's Connect button).
             on_agent_run_started: Called on the GUI thread with the
-                ``TechniqueConfig`` right after an agent-side run starts,
-                so the window's Technique panel can show the technique
-                and settings the instrument is actually running.
+                ``TechniqueConfig`` once the engine has accepted an
+                agent-side start. The run can still fail before it
+                begins (the engine builds the script on its own thread),
+                so the window waits for ``measurement_started`` before it
+                shows these settings in the Technique panel.
         """
         self._engine = engine
         self._connection = connection
