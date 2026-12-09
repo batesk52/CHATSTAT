@@ -1,0 +1,241 @@
+"""An agent-started run shows its technique and settings in the panel.
+
+The Technique panel kept showing the person's last pick (CA, 100u,
+400 Hz) while the agent ran a CV at 63u and 10 Hz. The adapter now calls
+a callback with the run's config once the engine accepts the start, and
+the window shows those settings when the run really starts
+(``measurement_started``), never for a run that failed first.
+
+The panel matches numeric dropdown values (``10.0`` against the item
+``"10"``). A value its list does not hold is skipped, except a bandwidth
+number, which is added as one extra item.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from src.agent.engine_adapter import (  # noqa: E402
+    EngineAdapter,
+    build_technique_config,
+)
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    qtwidgets = pytest.importorskip("PyQt6.QtWidgets")
+    app = qtwidgets.QApplication.instance()
+    return app or qtwidgets.QApplication(sys.argv)
+
+
+@pytest.fixture
+def window(qapp):
+    from src.gui.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        yield win
+    finally:
+        win.close()
+
+
+@pytest.fixture
+def panel(qapp):
+    from src.gui.controls import TechniquePanel
+
+    return TechniquePanel()
+
+
+class _Engine:
+    def start_measurement(self, connection, config) -> None:
+        pass
+
+
+class _FailingEngine:
+    def start_measurement(self, connection, config) -> None:
+        raise RuntimeError("busy")
+
+
+# ---- adapter ----------------------------------------------------------------
+
+
+def test_callback_gets_the_config_after_start() -> None:
+    seen = []
+    adapter = EngineAdapter(_Engine(), object(), on_agent_run_started=seen.append)
+    config = object()
+    adapter._start_agent_run(config)  # noqa: SLF001
+    assert seen == [config]
+
+
+def test_no_callback_when_start_fails() -> None:
+    seen = []
+    adapter = EngineAdapter(
+        _FailingEngine(), object(), on_agent_run_started=seen.append
+    )
+    with pytest.raises(RuntimeError):
+        adapter._start_agent_run(object())  # noqa: SLF001
+    assert seen == []
+
+
+def test_a_failing_callback_does_not_fail_the_run() -> None:
+    def boom(_config) -> None:
+        raise ValueError("display only")
+
+    adapter = EngineAdapter(_Engine(), object(), on_agent_run_started=boom)
+    adapter._start_agent_run(object())  # noqa: SLF001
+    assert adapter.agent_run_active is True
+
+
+# ---- panel ------------------------------------------------------------------
+
+
+def test_panel_shows_cv_at_63u_and_10_hz(panel) -> None:
+    panel.set_technique("ca")
+    panel.set_technique("cv")
+    skipped = panel.set_params({"cr": "63u", "bw_hz": 10.0, "scan_rate": 0.1})
+    widgets = panel._param_widgets  # noqa: SLF001
+    assert skipped == []
+    assert widgets["cr"].currentText() == "63u"
+    assert widgets["bw_hz"].currentText() == "10"
+    assert panel.get_params()["bw_hz"] == 10.0
+    assert widgets["scan_rate"].value() == pytest.approx(0.1)
+
+
+def test_panel_matches_a_listed_bandwidth_given_as_float(panel) -> None:
+    panel.set_technique("cv")
+    count = panel._param_widgets["bw_hz"].count()  # noqa: SLF001
+    panel.set_params({"bw_hz": 40.0})
+    combo = panel._param_widgets["bw_hz"]  # noqa: SLF001
+    assert combo.currentText() == "40"
+    assert combo.count() == count
+
+
+def test_values_the_list_does_not_hold_are_skipped(panel) -> None:
+    """A current range or a non-number bandwidth is never added."""
+    panel.set_technique("cv")
+    widgets = panel._param_widgets  # noqa: SLF001
+    before = panel.get_params()
+    counts = {n: widgets[n].count() for n in ("cr", "bw_hz")}
+    skipped = panel.set_params({"cr": "10u", "bw_hz": "auto"})
+    assert sorted(skipped) == ["bw_hz", "cr"]
+    assert panel.get_params() == before
+    assert {n: widgets[n].count() for n in ("cr", "bw_hz")} == counts
+
+
+def test_bad_bandwidth_numbers_are_skipped(panel) -> None:
+    panel.set_technique("cv")
+    combo = panel._param_widgets["bw_hz"]  # noqa: SLF001
+    count = combo.count()
+    for bad in (0, -5.0, float("inf"), float("nan"), True):
+        assert panel.set_params({"bw_hz": bad}) == ["bw_hz"]
+    assert combo.count() == count
+
+
+def test_a_bandwidth_given_as_text_is_stored_as_a_number(panel) -> None:
+    panel.set_technique("cv")
+    panel.set_params({"bw_hz": "10"})
+    assert panel.get_params()["bw_hz"] == 10.0
+
+
+def test_added_bandwidths_do_not_pile_up(panel) -> None:
+    panel.set_technique("cv")
+    combo = panel._param_widgets["bw_hz"]  # noqa: SLF001
+    count = combo.count()
+    for hz in (10.0, 20.0, 30.0, 10.0):
+        panel.set_params({"bw_hz": hz})
+    assert combo.count() == count + 1
+    assert combo.currentText() == "10"
+
+
+def test_a_saved_unlisted_bandwidth_loads_back(panel) -> None:
+    """Preset round trip: 10 Hz saved after an agent run loads as 10 Hz."""
+    panel.set_technique("cv")
+    panel.set_params({"bw_hz": 10.0})
+    saved = panel.get_params()
+    panel.set_technique("ca")
+    panel.set_technique("cv")  # rebuilds the fields: the extra item is gone
+    assert panel.set_params(saved) == []
+    assert panel.get_params()["bw_hz"] == 10.0
+
+
+def test_a_none_value_leaves_the_field_alone(panel) -> None:
+    panel.set_technique("cv")
+    widgets = panel._param_widgets  # noqa: SLF001
+    before = panel.get_params()
+    panel.set_params({"cr": None, "bw_hz": None, "scan_rate": None})
+    assert widgets["cr"].currentIndex() >= 0
+    assert widgets["bw_hz"].currentIndex() >= 0
+    assert panel.get_params() == before
+
+
+def test_a_bad_value_skips_only_that_field(panel) -> None:
+    panel.set_technique("cv")
+    skipped = panel.set_params({"scan_rate": "fast", "e_begin": 0.3})
+    assert skipped == ["scan_rate"]
+    assert panel.get_params()["e_begin"] == pytest.approx(0.3)
+
+
+# ---- window -----------------------------------------------------------------
+
+
+def _cv_10_hz():
+    return build_technique_config(
+        "cv", {"cr": "63u", "bw_hz": 10.0, "scan_rate": 0.05}
+    )
+
+
+def test_the_window_wires_the_adapter_to_the_panel(window) -> None:
+    adapter = window._agent_adapter  # noqa: SLF001
+    assert adapter is not None
+    assert (
+        adapter._on_agent_run_started  # noqa: SLF001
+        == window._show_agent_run_settings  # noqa: SLF001
+    )
+
+
+def test_the_panel_changes_only_when_the_run_starts(window) -> None:
+    tech = window._tech_panel  # noqa: SLF001
+    tech.set_technique("ca")
+    window._show_agent_run_settings(_cv_10_hz())  # noqa: SLF001
+    assert tech.selected_technique() == "ca"
+
+    window._agent_adapter._agent_run_active = True  # noqa: SLF001
+    window._on_measurement_started("cv")  # noqa: SLF001
+    params = tech.get_params()
+    assert tech.selected_technique() == "cv"
+    assert params["cr"] == "63u"
+    assert params["bw_hz"] == 10.0
+    assert params["scan_rate"] == pytest.approx(0.05)
+    assert tech._preset_combo.currentIndex() == 0  # noqa: SLF001
+
+
+def test_a_run_that_fails_before_it_starts_leaves_the_panel(window) -> None:
+    tech = window._tech_panel  # noqa: SLF001
+    tech.set_technique("ca")
+    before = tech.get_params()
+    window._show_agent_run_settings(_cv_10_hz())  # noqa: SLF001
+
+    # Agent-attributed, so the error takes the modal-free path.
+    window._agent_adapter._agent_run_active = True  # noqa: SLF001
+    window._on_measurement_error("Script generation failed: x")  # noqa: SLF001
+    # The person's next run starts: the failed run's settings never show.
+    window._on_measurement_started("ca")  # noqa: SLF001
+    assert tech.selected_technique() == "ca"
+    assert tech.get_params() == before
+
+
+def test_a_range_the_panel_cannot_show_is_named(window) -> None:
+    tech = window._tech_panel  # noqa: SLF001
+    config = build_technique_config("eis", {"cr": "63u"})
+    window._show_agent_run_settings(config)  # noqa: SLF001
+    window._agent_adapter._agent_run_active = True  # noqa: SLF001
+    window._on_measurement_started("eis")  # noqa: SLF001
+    cr = tech._param_widgets["cr"]  # noqa: SLF001
+    assert tech.selected_technique() == "eis"
+    assert cr.findText("63u") == -1
+    assert "63u" in window.statusBar().currentMessage()

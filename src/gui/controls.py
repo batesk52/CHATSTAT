@@ -16,6 +16,7 @@ directly; the main window wires panel signals to the engine and connection.
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any, Optional
 
@@ -279,6 +280,68 @@ class ConnectionPanel(QGroupBox):
 # =======================================================================
 
 
+def _combo_label(value: Any) -> str:
+    """Text for a combo item: integral numbers without a trailing .0."""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _find_combo_value(combo: QComboBox, value: Any) -> int:
+    """Index of ``value`` in ``combo`` by text, then by numeric data.
+
+    ``findText(str(10.0))`` misses the bandwidth item labelled ``"10"``,
+    so numbers are also compared against each item's data and label.
+    """
+    idx = combo.findText(str(value))
+    if idx >= 0:
+        return idx
+    idx = combo.findText(_combo_label(value))
+    if idx >= 0:
+        return idx
+    try:
+        target = float(value)
+    except (TypeError, ValueError):
+        return -1
+    for i in range(combo.count()):
+        for candidate in (combo.itemData(i), combo.itemText(i)):
+            try:
+                if float(candidate) == target:
+                    return i
+            except (TypeError, ValueError):
+                continue
+    return -1
+
+
+# Marks a dropdown item that set_params added because the list does not
+# hold the value. A dropdown keeps at most one such item.
+_EXTRA_ITEM_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+def _positive_number(value: Any) -> Optional[float]:
+    """``value`` as a finite number above zero, else None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+def _select_extra_value(combo: QComboBox, number: float) -> None:
+    """Select ``number`` as the one added item, dropping an older one."""
+    for i in range(combo.count() - 1, -1, -1):
+        if combo.itemData(i, _EXTRA_ITEM_ROLE):
+            combo.removeItem(i)
+    combo.addItem(_combo_label(number), number)
+    idx = combo.count() - 1
+    combo.setItemData(idx, True, _EXTRA_ITEM_ROLE)
+    combo.setCurrentIndex(idx)
+
+
 class TechniquePanel(QGroupBox):
     """Technique selection with dynamic parameter fields.
 
@@ -433,27 +496,69 @@ class TechniquePanel(QGroupBox):
                 self._technique_combo.setCurrentIndex(i)
                 return
 
-    def set_params(self, params: dict[str, Any]) -> None:
+    def set_params(self, params: dict[str, Any]) -> list[str]:
         """Programmatically set parameter values.
 
         Only sets values for parameters that exist in the current
-        technique's widget set.
+        technique's widget set. A value that cannot be shown is skipped
+        and the field keeps what it had, so a bad value is never sent on
+        the next Start:
+
+        - ``None``, or a value of the wrong type.
+        - A dropdown value the list does not hold. The one exception is
+          the bandwidth (``bw_hz``): any number above zero is valid
+          there, so it is added as one extra item (it replaces an older
+          extra item, so they never pile up). A current range the list
+          does not hold is never added.
 
         Args:
             params: Dict mapping parameter names to values.
+
+        Returns:
+            The names of the parameters that were skipped.
         """
+        skipped: list[str] = []
         for name, value in params.items():
             widget = self._param_widgets.get(name)
             if widget is None:
                 continue
-            if isinstance(widget, QDoubleSpinBox):
-                widget.setValue(float(value))
-            elif isinstance(widget, QSpinBox):
-                widget.setValue(int(value))
-            elif isinstance(widget, QComboBox):
-                idx = widget.findText(str(value))
-                if idx >= 0:
-                    widget.setCurrentIndex(idx)
+            if value is None:
+                skipped.append(name)
+                continue
+            try:
+                if isinstance(widget, QDoubleSpinBox):
+                    widget.setValue(float(value))
+                elif isinstance(widget, QSpinBox):
+                    widget.setValue(int(value))
+                elif isinstance(widget, QComboBox):
+                    idx = _find_combo_value(widget, value)
+                    if idx >= 0:
+                        widget.setCurrentIndex(idx)
+                        continue
+                    number = (
+                        _positive_number(value) if name == "bw_hz" else None
+                    )
+                    if number is None:
+                        skipped.append(name)
+                        continue
+                    _select_extra_value(widget, number)
+            except (TypeError, ValueError):
+                logger.warning("Panel cannot show %s=%r", name, value)
+                skipped.append(name)
+        return skipped
+
+    def clear_preset_selection(self) -> None:
+        """Show "(No Preset)" without loading anything.
+
+        Used when the fields no longer match the selected preset (an agent
+        run replaced them), so the box does not name a preset it is not
+        showing.
+        """
+        self._preset_combo.blockSignals(True)
+        self._preset_combo.setCurrentIndex(0)
+        self._preset_combo.blockSignals(False)
+        self._pre_import_index = 0
+        self._delete_preset_btn.setEnabled(False)
 
     def refresh_presets(
         self,

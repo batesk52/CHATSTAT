@@ -1052,6 +1052,7 @@ class EngineAdapter:
         *,
         limits: Optional[Callable[[], RequestLimits]] = None,
         on_connection_changed: Optional[Callable[[], None]] = None,
+        on_agent_run_started: Optional[Callable[[Any], None]] = None,
     ) -> None:
         """Initialize the adapter.
 
@@ -1069,11 +1070,18 @@ class EngineAdapter:
                 connection, so the window can show the new state (the
                 agent opens the port directly, not through the
                 window's Connect button).
+            on_agent_run_started: Called on the GUI thread with the
+                ``TechniqueConfig`` once the engine has accepted an
+                agent-side start. The run can still fail before it
+                begins (the engine builds the script on its own thread),
+                so the window waits for ``measurement_started`` before it
+                shows these settings in the Technique panel.
         """
         self._engine = engine
         self._connection = connection
         self._limits_fn = limits or load_request_limits
         self._on_connection_changed = on_connection_changed
+        self._on_agent_run_started = on_agent_run_started
         # True while the run currently in (or just out of) the engine
         # was started by the agent. GUI-thread-confined: set inside the
         # run_on_gui start closure, consumed by the main window's
@@ -1142,6 +1150,12 @@ class EngineAdapter:
         except Exception:
             self._agent_run_active = previous
             raise
+        callback = self._on_agent_run_started
+        if callback is not None:
+            try:
+                callback(config)
+            except Exception:  # noqa: BLE001 - display only, never fatal
+                logger.exception("Agent-run-started callback failed")
 
     def _open_circuit_watch(
         self, config: TechniqueConfig
