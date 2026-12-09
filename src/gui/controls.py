@@ -466,18 +466,26 @@ class TechniquePanel(QGroupBox):
                 self._technique_combo.setCurrentIndex(i)
                 return
 
-    def set_params(self, params: dict[str, Any]) -> None:
+    def set_params(
+        self, params: dict[str, Any], *, add_unlisted: bool = False
+    ) -> None:
         """Programmatically set parameter values.
 
         Only sets values for parameters that exist in the current
-        technique's widget set.
+        technique's widget set. ``None`` values are skipped, so they never
+        clear a field.
 
         Args:
             params: Dict mapping parameter names to values.
+            add_unlisted: Add a dropdown value the list does not hold and
+                select it. Only for a run that is already running with that
+                value (an agent run). Otherwise (presets, imported files) an
+                unlisted value is ignored and the current selection stays,
+                so a typo is never sent on the next Start.
         """
         for name, value in params.items():
             widget = self._param_widgets.get(name)
-            if widget is None:
+            if widget is None or value is None:
                 continue
             if isinstance(widget, QDoubleSpinBox):
                 widget.setValue(float(value))
@@ -485,9 +493,9 @@ class TechniquePanel(QGroupBox):
                 widget.setValue(int(value))
             elif isinstance(widget, QComboBox):
                 idx = _find_combo_value(widget, value)
-                if idx < 0 and value is not None:
-                    # A value the ladder does not list (an agent run may
-                    # use one): show it rather than a stale selection.
+                if idx < 0:
+                    if not add_unlisted:
+                        continue
                     widget.addItem(_combo_label(value), value)
                     idx = widget.count() - 1
                 widget.setCurrentIndex(idx)

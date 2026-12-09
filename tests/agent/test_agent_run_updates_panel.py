@@ -66,7 +66,9 @@ def test_panel_shows_cv_at_63u_and_10_hz(qapp) -> None:
     panel = TechniquePanel()
     panel.set_technique("ca")
     panel.set_technique("cv")
-    panel.set_params({"cr": "63u", "bw_hz": 10.0, "scan_rate": 0.1})
+    panel.set_params(
+        {"cr": "63u", "bw_hz": 10.0, "scan_rate": 0.1}, add_unlisted=True
+    )
     widgets = panel._param_widgets  # noqa: SLF001
     assert widgets["cr"].currentText() == "63u"
     assert widgets["bw_hz"].currentText() == "10"
@@ -83,3 +85,51 @@ def test_panel_matches_a_listed_bandwidth_given_as_float(qapp) -> None:
     combo = panel._param_widgets["bw_hz"]  # noqa: SLF001
     assert combo.currentText() == "40"
     assert combo.count() == count
+
+
+def test_a_preset_value_the_list_does_not_hold_is_ignored(qapp) -> None:
+    """Presets and imported files never add values: a typo is not sent."""
+    from src.gui.controls import TechniquePanel
+
+    panel = TechniquePanel()
+    panel.set_technique("cv")
+    widgets = panel._param_widgets  # noqa: SLF001
+    cr_before = widgets["cr"].currentText()
+    bw_before = widgets["bw_hz"].currentText()
+    cr_count = widgets["cr"].count()
+    bw_count = widgets["bw_hz"].count()
+    panel.set_params({"cr": "5x", "bw_hz": "auto"})
+    assert widgets["cr"].currentText() == cr_before
+    assert widgets["bw_hz"].currentText() == bw_before
+    assert widgets["cr"].count() == cr_count
+    assert widgets["bw_hz"].count() == bw_count
+
+
+def test_a_none_value_leaves_the_field_alone(qapp) -> None:
+    from src.gui.controls import TechniquePanel
+
+    panel = TechniquePanel()
+    panel.set_technique("cv")
+    widgets = panel._param_widgets  # noqa: SLF001
+    before = panel.get_params()
+    panel.set_params(
+        {"cr": None, "bw_hz": None, "scan_rate": None}, add_unlisted=True
+    )
+    assert widgets["cr"].currentIndex() >= 0
+    assert widgets["bw_hz"].currentIndex() >= 0
+    assert panel.get_params() == before
+
+
+def test_the_window_shows_agent_values_the_list_does_not_hold(qapp) -> None:
+    """The window's handler adds unlisted values (the run is using them)."""
+    from types import SimpleNamespace
+
+    from src.gui.controls import TechniquePanel
+    from src.gui.main_window import MainWindow
+
+    panel = TechniquePanel()
+    host = SimpleNamespace(_tech_panel=panel)
+    config = SimpleNamespace(technique="cv", params={"bw_hz": 10.0})
+    MainWindow._show_agent_run_settings(host, config)
+    assert panel.selected_technique() == "cv"
+    assert panel._param_widgets["bw_hz"].currentText() == "10"  # noqa: SLF001
