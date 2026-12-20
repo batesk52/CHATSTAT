@@ -616,6 +616,7 @@ def test_a_clean_client_exit_mid_wait_takes_the_banner_down(window) -> None:
                 if await bridge.run_on_gui(lambda: banner.pending_request_id):
                     break
                 await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)  # stay long enough for the 20 ms person tick to see the banner
             task.cancel()          # the client gives up and closes its session
             try:
                 await task
