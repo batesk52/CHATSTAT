@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
+from src.techniques.scripts import validate_range_mode
+
 #: A MethodSCRIPT current-range token: integer mantissa plus an optional
 #: SI prefix (``100n``, ``2u``, ``1m``). The value is pasted verbatim into
 #: ``set_cr`` / ``set_range`` / ``set_autoranging`` lines, so anything else
@@ -180,6 +182,9 @@ class TechniqueConfig:
                 f"'100n', '2u' or '1m'; got {cr!r}"
             )
 
+        # A wrong range_mode must be refused here, not run as autoranging.
+        validate_range_mode(self.technique, self.params)
+
         if self.electrode_config_mode not in ELECTRODE_CONFIG_MODES:
             raise ValueError(
                 "electrode_config_mode must be one of "
@@ -264,12 +269,23 @@ class DataPoint:
             range). Carried from the packet's status metadata so the
             agent layer can detect an under-ranged run and re-range.
             Defaults to False (no overload / status not reported).
+        current_range: Index of the current range the instrument
+            measured this sample's current on, as it sent it (for the
+            EmStat Pico see ``src.comms.reading_metadata``). None when
+            the instrument sent none, and for an averaged channel visit
+            whose samples were not all on one range.
+        current_status: Status bits the instrument sent with this
+            sample's current (1 timing not met, 2 overload, 4 underload,
+            8 overload warning; 0 OK). None when it sent none. For an
+            averaged channel visit, the bits of all its samples combined.
     """
 
     timestamp: Optional[float]
     channel: int
     variables: dict[str, float] = field(default_factory=dict)
     overload: bool = False
+    current_range: Optional[int] = None
+    current_status: Optional[int] = None
 
     def get(self, name: str, default: float = 0.0) -> float:
         """Return the value of a named variable.
@@ -282,6 +298,36 @@ class DataPoint:
             The float value, or *default* if not found.
         """
         return self.variables.get(name, default)
+
+
+def visit_metadata(
+    ranges: list[Optional[int]],
+    statuses: list[Optional[int]],
+) -> tuple[Optional[int], Optional[int]]:
+    """Combine the metadata of the samples averaged into one data point.
+
+    A multiplexed channel visit can average several samples into one
+    point. One point can carry only one range, so a visit whose samples
+    were not all on the same range gets None: no single index would be
+    true for it. The status bits of all samples are combined, so a flag on
+    any sample stays visible.
+
+    Args:
+        ranges: Range index of each sample (None where none was sent).
+        statuses: Status bits of each sample (None where none was sent).
+
+    Returns:
+        ``(current_range, current_status)`` for the averaged point.
+    """
+    distinct = set(ranges)
+    visit_range = distinct.pop() if len(distinct) == 1 else None
+    known = [status for status in statuses if status is not None]
+    visit_status: Optional[int] = None
+    if known:
+        visit_status = 0
+        for status in known:
+            visit_status |= status
+    return visit_range, visit_status
 
 
 @dataclass
