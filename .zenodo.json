@@ -1,0 +1,21 @@
+{
+  "title": "ChatStat: an open-source multichannel potentiostat application that language-model agents can operate",
+  "upload_type": "software",
+  "description": "ChatStat is an open-source desktop application for the PalmSens EmStat Pico potentiostat on its sixteen-channel MUX16 multiplexer board. Its measurement, analysis and diagnostic tools are available to an embedded language-model agent and to external agents through the Model Context Protocol (MCP). The tags paper-earlier-build, paper-revised-build and paper-electrodeposition mark the revisions tested in the accompanying paper.",
+  "creators": [
+    {
+      "name": "Bates, Karl",
+      "affiliation": "Carnegie Mellon University",
+      "orcid": "0009-0001-2555-5753"
+    }
+  ],
+  "license": "MIT",
+  "keywords": [
+    "electrochemistry",
+    "potentiostat",
+    "multiplexer",
+    "laboratory automation",
+    "language-model agents",
+    "Model Context Protocol"
+  ]
+}

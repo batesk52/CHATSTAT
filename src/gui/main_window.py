@@ -130,7 +130,7 @@ logger = logging.getLogger(__name__)
 
 # Application metadata
 APP_NAME = "ChatStat"
-APP_VERSION = "0.1.0"
+APP_VERSION = "1.0.0"
 
 # Hover text for the pristine "Live" scratch tab (consumed by the next run).
 _SCRATCH_TOOLTIP = "New plot — choose a technique and run"

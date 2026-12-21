@@ -3,7 +3,7 @@
 ## Project Overview
 
 **Project Name:** ChatStat
-**Version:** 0.1.0
+**Version:** 1.0.0
 **License:** MIT
 
 ## Problem Statement
