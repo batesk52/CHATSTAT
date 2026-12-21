@@ -38,7 +38,11 @@ from src.agent.setup_wiring import (
     resolve_setup,
     setup_prop,
 )
-from src.techniques.scripts import EIS_CURRENT_RANGES, EIS_RANGE_MODES
+from src.techniques.scripts import (
+    EIS_CURRENT_RANGES,
+    EIS_RANGE_MODES,
+    RANGE_MODES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +173,25 @@ def _cr_prop(technique: str | None = None) -> dict[str, Any]:
     }
 
 
+def _range_mode_prop() -> dict[str, Any]:
+    """Schema for the CA current-range mode."""
+    return {
+        "type": "string",
+        "enum": list(RANGE_MODES),
+        "description": (
+            "Current-range mode. 'auto' (default): the run starts on the "
+            "range cr selects and the instrument autoranges between 100 nA "
+            "and cr, so the range can change between two points. 'fixed': "
+            "the range cr selects is held for the whole run. Use 'fixed' "
+            "when a step in the trace at a range switch would hurt, and "
+            "set cr at or above the largest current expected: with a "
+            "fixed range a larger current overloads instead of moving to "
+            "a larger range. Change it only when the user asks, or to "
+            "check whether a step in a trace comes from a range switch."
+        ),
+    }
+
+
 def _bw_prop() -> dict[str, Any]:
     """Schema for the potentiostat bandwidth."""
     return _num("Potentiostat bandwidth in Hz (default 400).")
@@ -288,7 +311,16 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "entry also has overload_points, drift_pct and "
                 "near_zero. near_zero true (current under 0.5% of "
                 "the range) means no current in this wiring: never "
-                "turn it into a resistance; run the wiring check."
+                "turn it into a resistance; run the wiring check. "
+                "The result also carries 'range_status': for every "
+                "channel, the current range and the status the "
+                "instrument sent with each point, as runs of "
+                "[value, consecutive points], with every range switch "
+                "and the current step across it. With range_mode "
+                "'auto' (default) the instrument may switch range "
+                "during the hold, and a switch can put a small step "
+                "in the trace; range_mode 'fixed' holds the range "
+                "that cr selects, so there is no switch."
                 + _RUN_RULES
             ),
             "input_schema": _measurement_schema({
@@ -306,6 +338,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
+                "range_mode": _range_mode_prop(),
             }),
         },
         {
@@ -706,6 +739,11 @@ def _make_measurement_handler(
         channels = args.pop("channels", None)
         mode = args.pop("electrode_config_mode", None)
         re_ce = args.pop("re_ce_channels", None)
+        # A model may send null for an option it does not use; that is
+        # "not given" (the default), as for electrode_setup. Any other
+        # wrong value is refused where the run is built.
+        if "range_mode" in args and args["range_mode"] is None:
+            del args["range_mode"]
         return await runner(
             args,
             channels=channels,

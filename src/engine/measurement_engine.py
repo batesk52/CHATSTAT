@@ -37,7 +37,12 @@ from src.comms.serial_connection import (
     PicoConnectionError,
 )
 from src.data.incremental_writer import IncrementalCSVWriter
-from src.data.models import DataPoint, MeasurementResult, TechniqueConfig
+from src.data.models import (
+    DataPoint,
+    MeasurementResult,
+    TechniqueConfig,
+    visit_metadata,
+)
 from src.techniques.scripts import generate
 
 logger = logging.getLogger(__name__)
@@ -441,7 +446,16 @@ class MeasurementEngine(QThread):
             samples_per_visit = max(
                 1, int(params.get("samples_per_visit", 1))
             )
-            avg_buffer: list[tuple[float, dict[str, float], bool]] = []
+            # Each entry: (time, values, overload, range index, status bits).
+            avg_buffer: list[
+                tuple[
+                    float,
+                    dict[str, float],
+                    bool,
+                    Optional[int],
+                    Optional[int],
+                ]
+            ] = []
             consecutive_empty = 0
             # Per-read timeout while expecting data. For EIS/GEIS this is
             # scaled to the lowest swept frequency, because the device stays
@@ -539,6 +553,11 @@ class MeasurementEngine(QThread):
                     # under-ranging via NaN/negative-Z values than this bit,
                     # but when the bit is set it is authoritative.
                     overload = result.has_overload
+                    # The range the current was measured on and its
+                    # status bits, exactly as the instrument sent them,
+                    # so the saved files show a range switch.
+                    current_range = result.current_range
+                    current_status = result.current_status
                     # ca_alt_mux with samples_per_visit > 1: buffer the
                     # N packets per visit and emit a single averaged
                     # DataPoint on END_LOOP. Otherwise emit immediately.
@@ -546,13 +565,23 @@ class MeasurementEngine(QThread):
                         technique == "ca_alt_mux"
                         and samples_per_visit > 1
                     ):
-                        avg_buffer.append((elapsed, values, overload))
+                        avg_buffer.append(
+                            (
+                                elapsed,
+                                values,
+                                overload,
+                                current_range,
+                                current_status,
+                            )
+                        )
                     else:
                         data_point = DataPoint(
                             timestamp=elapsed,
                             channel=current_channel,
                             variables=values,
                             overload=overload,
+                            current_range=current_range,
+                            current_status=current_status,
                         )
                         self.result.add_point(data_point)
                         self.data_point_ready.emit(data_point)
@@ -582,11 +611,11 @@ class MeasurementEngine(QThread):
                         # DataPoint per channel visit.
                         if avg_buffer:
                             ts_mean = sum(
-                                t for t, _, _ in avg_buffer
+                                entry[0] for entry in avg_buffer
                             ) / len(avg_buffer)
                             keys = avg_buffer[0][1].keys()
                             vmean = {
-                                k: sum(v[k] for _, v, _ in avg_buffer)
+                                k: sum(entry[1][k] for entry in avg_buffer)
                                 / len(avg_buffer)
                                 for k in keys
                             }
@@ -594,13 +623,19 @@ class MeasurementEngine(QThread):
                             # point overloaded (conservative; the average itself
                             # may sit inside range).
                             any_overload = any(
-                                o for _, _, o in avg_buffer
+                                entry[2] for entry in avg_buffer
+                            )
+                            visit_range, visit_status = visit_metadata(
+                                [entry[3] for entry in avg_buffer],
+                                [entry[4] for entry in avg_buffer],
                             )
                             data_point = DataPoint(
                                 timestamp=ts_mean,
                                 channel=current_channel,
                                 variables=vmean,
                                 overload=any_overload,
+                                current_range=visit_range,
+                                current_status=visit_status,
                             )
                             self.result.add_point(data_point)
                             self.data_point_ready.emit(data_point)

@@ -22,8 +22,10 @@ import os
 from datetime import datetime
 from typing import Any
 
+from src.comms.reading_metadata import STATUS_LEGEND
 from src.data.models import (
     ChannelData,
+    DataPoint,
     MeasurementResult,
     default_re_ce_channel,
 )
@@ -201,6 +203,7 @@ class CSVExporter:
             all_vars.add("phase")
 
         columns = _ordered_columns(ch_data.technique, all_vars)
+        meta_columns = reading_metadata_columns(ch_data.data_points)
 
         with open(filepath, "w", newline="", encoding="utf-8") as f:
             # Metadata header
@@ -233,11 +236,13 @@ class CSVExporter:
                 ch_data.channel,
             ):
                 f.write(line)
+            for line in reading_metadata_header_lines(meta_columns):
+                f.write(line)
             f.write("#\n")
 
             # Data rows
             writer = csv.writer(f)
-            writer.writerow(["timestamp"] + columns)
+            writer.writerow(["timestamp"] + columns + meta_columns)
             for dp in ch_data.data_points:
                 # Compute derived EIS values
                 vars_with_derived = dict(dp.variables)
@@ -254,6 +259,7 @@ class CSVExporter:
                 row: list[Any] = [dp.timestamp]
                 for col in columns:
                     row.append(vars_with_derived.get(col, ""))
+                row.extend(reading_metadata_cells(dp, meta_columns))
                 writer.writerow(row)
 
 
@@ -262,6 +268,62 @@ class CSVExporter:
 # ---------------------------------------------------------------------------
 
 from src.data.pssession_exporter import PsSessionExporter  # noqa: F401, E402
+
+
+# ---------------------------------------------------------------------------
+# Reading metadata columns (current range and status of each point)
+# ---------------------------------------------------------------------------
+
+#: Columns written after the measured variables when the instrument sent a
+#: range or a status with the current. Names match the ``DataPoint`` fields.
+READING_METADATA_COLUMNS = ["current_range", "current_status"]
+
+
+def reading_metadata_columns(points: list[DataPoint]) -> list[str]:
+    """Return the metadata columns to write for these points.
+
+    Both columns, or none: a run whose points carry no range and no status
+    (the mock engine, a result built by hand) is written exactly as before.
+
+    Shared by :class:`CSVExporter` and
+    :class:`~src.data.incremental_writer.IncrementalCSVWriter`, like
+    :func:`electrode_provenance_lines`, so the two files cannot drift.
+
+    Args:
+        points: The data points of one channel (or its first batch).
+
+    Returns:
+        :data:`READING_METADATA_COLUMNS` or an empty list.
+    """
+    for dp in points:
+        if (
+            getattr(dp, "current_range", None) is not None
+            or getattr(dp, "current_status", None) is not None
+        ):
+            return list(READING_METADATA_COLUMNS)
+    return []
+
+
+def reading_metadata_header_lines(meta_columns: list[str]) -> list[str]:
+    """Return the CSV header line that explains the metadata columns."""
+    if not meta_columns:
+        return []
+    return [
+        "# Reading metadata: current_range = index of the current range "
+        "the instrument measured the point on (decimal); current_status = "
+        f"status bits, {STATUS_LEGEND}; blank = not sent\n"
+    ]
+
+
+def reading_metadata_cells(
+    dp: DataPoint, meta_columns: list[str]
+) -> list[Any]:
+    """Return one row's cells for the metadata columns (blank for None)."""
+    cells: list[Any] = []
+    for col in meta_columns:
+        value = getattr(dp, col, None)
+        cells.append("" if value is None else int(value))
+    return cells
 
 
 # ---------------------------------------------------------------------------

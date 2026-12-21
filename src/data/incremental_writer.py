@@ -29,6 +29,9 @@ from src.data.exporters import (
     _TECHNIQUE_COLUMN_MAP,
     _ordered_columns,
     electrode_provenance_lines,
+    reading_metadata_cells,
+    reading_metadata_columns,
+    reading_metadata_header_lines,
 )
 from src.data.models import DataPoint
 
@@ -57,6 +60,7 @@ class IncrementalCSVWriter:
         self._handles: dict[int, io.TextIOWrapper] = {}
         self._writers: dict[int, csv.writer] = {}
         self._columns: dict[int, list[str]] = {}
+        self._meta_columns: dict[int, list[str]] = {}
         self._header_written: set[int] = set()
         self._output_dir: str = ""
         self._technique: str = ""
@@ -154,11 +158,13 @@ class IncrementalCSVWriter:
                 self._ensure_channel_file(ch, ch_points)
                 writer = self._writers[ch]
                 columns = self._columns[ch]
+                meta_columns = self._meta_columns[ch]
 
                 for dp in ch_points:
                     row: list[Any] = [dp.timestamp]
                     for col in columns:
                         row.append(dp.variables.get(col, ""))
+                    row.extend(reading_metadata_cells(dp, meta_columns))
                     writer.writerow(row)
                     written += 1
 
@@ -200,6 +206,7 @@ class IncrementalCSVWriter:
             self._handles.clear()
             self._writers.clear()
             self._columns.clear()
+            self._meta_columns.clear()
             self._header_written.clear()
             self._started = False
 
@@ -231,6 +238,10 @@ class IncrementalCSVWriter:
             all_vars.update(dp.variables.keys())
         columns = _ordered_columns(self._technique, all_vars)
         self._columns[channel] = columns
+        # The range and status columns are decided here too, from the first
+        # batch: an instrument that sends them sends them with every point.
+        meta_columns = reading_metadata_columns(points)
+        self._meta_columns[channel] = meta_columns
 
         filepath = os.path.join(
             self._output_dir, f"ch{channel:02d}.csv"
@@ -269,11 +280,13 @@ class IncrementalCSVWriter:
             channel,
         ):
             handle.write(line)
+        for line in reading_metadata_header_lines(meta_columns):
+            handle.write(line)
         handle.write("#\n")
 
         # Column header row
         self._writers[channel].writerow(
-            ["timestamp"] + columns
+            ["timestamp"] + columns + meta_columns
         )
         self._header_written.add(channel)
 
