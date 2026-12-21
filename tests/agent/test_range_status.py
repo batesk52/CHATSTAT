@@ -137,14 +137,43 @@ def test_each_channel_has_its_own_block_and_a_silent_one_is_listed() -> None:
     }
 
 
-def test_averaged_visit_without_a_single_range_is_null_not_a_switch() -> None:
+def test_a_switch_across_a_visit_with_no_single_range_is_counted_once() -> None:
+    """Range 2, then an averaged visit across the switch, then range 1."""
     rows = [(2e-7, 2, 0), (1e-7, None, 4), (9e-8, 1, 0)]
     block = ca_range_status(_result(_points(1, rows)), [1])["per_channel"]["1"]
 
     assert block["points_with_range"] == 2
+    # The visit itself stays null: no one range is true for it.
     assert block["range_runs"] == [[2, 1], [None, 1], [1, 1]]
-    # Neither neighbour pair has two known, different ranges.
+    assert block["range_switch_count"] == 1
+    (switch,) = block["range_switches"]
+    assert (switch["index"], switch["from_range_id"], switch["to_range_id"]) == (
+        2, 2, 1,
+    )
+    assert switch["unknown_points_before"] == 1
+    # The step is taken from the point just before, as for any switch.
+    assert switch["current_before_a"] == pytest.approx(1e-7)
+    assert switch["step_a"] == pytest.approx(-1e-8)
+
+
+def test_a_gap_that_returns_to_the_same_range_is_not_a_switch() -> None:
+    rows = [(2e-7, 2, 0), (1e-7, None, 4), (1e-7, None, 4), (9e-8, 2, 0)]
+    block = ca_range_status(_result(_points(1, rows)), [1])["per_channel"]["1"]
+
     assert block["range_switch_count"] == 0
+
+
+def test_points_with_no_range_before_the_first_known_one_are_not_a_gap() -> None:
+    rows = [(2e-7, None, 0), (2e-7, 3, 0), (1.5e-7, 2, 0)]
+    block = ca_range_status(_result(_points(1, rows)), [1])["per_channel"]["1"]
+
+    assert block["range_switch_count"] == 1
+    (switch,) = block["range_switches"]
+    assert (switch["index"], switch["from_range_id"], switch["to_range_id"]) == (
+        2, 3, 2,
+    )
+    # A switch between neighbours carries no gap count.
+    assert "unknown_points_before" not in switch
 
 
 def test_a_hunting_range_is_capped_but_counted() -> None:

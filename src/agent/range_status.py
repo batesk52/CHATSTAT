@@ -35,7 +35,10 @@ RANGE_STATUS_NOTE = (
     "each range index. range_switches lists each change of range: index "
     "and t_s of the first point on the new range (index counts from 0), "
     "and the current just before and at that point, so step_a is the jump "
-    "across the switch. A step at a switch comes from the instrument, not "
+    "across the switch. When points with no range lie between the two "
+    "ranges, the switch is listed once, at the first point on the new range, "
+    "and unknown_points_before gives how many points in between had no "
+    "range. A step at a switch comes from the instrument, not "
     "from the cell; say so when you report such a trace. underload means "
     "the current was under 4% of the range's converter span: the value is "
     "probably fine, but a smaller range would resolve it better. overload "
@@ -98,10 +101,20 @@ def _channel_entry(points: list[Any]) -> dict[str, Any]:
     if cut:
         entry["range_runs_truncated"] = True
 
+    # Each range is compared with the last KNOWN one, so a switch across
+    # points that sent no range (an averaged visit across a switch) still
+    # counts once, at the first point on the new range.
     switches = []
-    for idx in range(1, len(points)):
-        before, after = ranges[idx - 1], ranges[idx]
-        if before is None or after is None or before == after:
+    last_known: Optional[int] = None
+    unknown_since = 0
+    for idx, after in enumerate(ranges):
+        if after is None:
+            if last_known is not None:
+                unknown_since += 1
+            continue
+        before, gap = last_known, unknown_since
+        last_known, unknown_since = after, 0
+        if before is None or before == after:
             continue
         i_before = points[idx - 1].variables.get("current")
         i_after = points[idx].variables.get("current")
@@ -110,7 +123,7 @@ def _channel_entry(points: list[Any]) -> dict[str, Any]:
             i_after, (int, float)
         ):
             step = i_after - i_before
-        switches.append({
+        switch: dict[str, Any] = {
             "index": idx,
             "t_s": points[idx].timestamp,
             "from_range_id": before,
@@ -118,7 +131,10 @@ def _channel_entry(points: list[Any]) -> dict[str, Any]:
             "current_before_a": i_before,
             "current_at_a": i_after,
             "step_a": step,
-        })
+        }
+        if gap:
+            switch["unknown_points_before"] = gap
+        switches.append(switch)
     entry["range_switch_count"] = len(switches)
     entry["range_switches"] = switches[:MAX_SWITCHES]
     if len(switches) > MAX_SWITCHES:

@@ -27,6 +27,7 @@ from typing import Any, Optional
 
 from src.data.exporters import (
     _TECHNIQUE_COLUMN_MAP,
+    READING_METADATA_COLUMNS,
     _ordered_columns,
     electrode_provenance_lines,
     reading_metadata_cells,
@@ -61,6 +62,7 @@ class IncrementalCSVWriter:
         self._writers: dict[int, csv.writer] = {}
         self._columns: dict[int, list[str]] = {}
         self._meta_columns: dict[int, list[str]] = {}
+        self._meta_rewrite_failed: set[int] = set()
         self._header_written: set[int] = set()
         self._output_dir: str = ""
         self._technique: str = ""
@@ -156,6 +158,12 @@ class IncrementalCSVWriter:
 
             for ch, ch_points in by_channel.items():
                 self._ensure_channel_file(ch, ch_points)
+                if (
+                    not self._meta_columns[ch]
+                    and ch not in self._meta_rewrite_failed
+                    and reading_metadata_columns(ch_points)
+                ):
+                    self._add_meta_columns(ch)
                 writer = self._writers[ch]
                 columns = self._columns[ch]
                 meta_columns = self._meta_columns[ch]
@@ -207,6 +215,7 @@ class IncrementalCSVWriter:
             self._writers.clear()
             self._columns.clear()
             self._meta_columns.clear()
+            self._meta_rewrite_failed.clear()
             self._header_written.clear()
             self._started = False
 
@@ -239,7 +248,8 @@ class IncrementalCSVWriter:
         columns = _ordered_columns(self._technique, all_vars)
         self._columns[channel] = columns
         # The range and status columns are decided here too, from the first
-        # batch: an instrument that sends them sends them with every point.
+        # batch. If they first appear in a later batch, flush_points adds
+        # them then (_add_meta_columns), so no later value is dropped.
         meta_columns = reading_metadata_columns(points)
         self._meta_columns[channel] = meta_columns
 
@@ -289,6 +299,70 @@ class IncrementalCSVWriter:
             ["timestamp"] + columns + meta_columns
         )
         self._header_written.add(channel)
+
+    def _add_meta_columns(self, channel: int) -> None:
+        """Add the range and status columns to a channel file started without.
+
+        The header is fixed with a channel's first batch. When that batch
+        carried no range and no status but a later one does, the file is
+        rewritten once: the legend line goes where ``_ensure_channel_file``
+        puts it, the two column names join the header row, and the rows
+        already written get blank cells. Appending then goes on as usual.
+        Without this, every later range and status would be dropped.
+
+        The new file is written beside the old one and moved over it with
+        ``os.replace``, so a crash leaves one whole file, old or new. If the
+        rewrite fails, the old file is kept as it was, the failure is logged,
+        and the channel is not tried again.
+        """
+        meta_columns = list(READING_METADATA_COLUMNS)
+        handle = self._handles[channel]
+        path = handle.name
+        tmp_path = path + ".tmp"
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        try:
+            with open(path, newline="", encoding="utf-8") as src:
+                lines = src.readlines()
+            n_comment = 0
+            while n_comment < len(lines) and lines[n_comment].startswith("#"):
+                n_comment += 1
+            # The last comment line is the closing "#"; the legend precedes it.
+            split = max(n_comment - 1, 0)
+            with open(tmp_path, "w", newline="", encoding="utf-8") as dst:
+                dst.writelines(lines[:split])
+                dst.writelines(reading_metadata_header_lines(meta_columns))
+                dst.writelines(lines[split:n_comment])
+                writer = csv.writer(dst)
+                rows = csv.reader(lines[n_comment:])
+                header = next(rows, None)
+                if header is not None:
+                    writer.writerow(header + meta_columns)
+                for row in rows:
+                    writer.writerow(row + [""] * len(meta_columns))
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp_path, path)
+        except OSError:
+            logger.warning(
+                "Could not add the range and status columns to %s; later "
+                "range and status values of channel %d are not in this file",
+                path,
+                channel,
+            )
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            self._meta_rewrite_failed.add(channel)
+            meta_columns = []
+        handle = open(  # noqa: SIM115
+            path, "a", newline="", encoding="utf-8"
+        )
+        self._handles[channel] = handle
+        self._writers[channel] = csv.writer(handle)
+        self._meta_columns[channel] = meta_columns
 
     @property
     def output_dir(self) -> str:

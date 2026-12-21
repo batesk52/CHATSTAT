@@ -290,7 +290,7 @@ def reading_metadata_columns(points: list[DataPoint]) -> list[str]:
     :func:`electrode_provenance_lines`, so the two files cannot drift.
 
     Args:
-        points: The data points of one channel (or its first batch).
+        points: The data points of one channel (or one batch of them).
 
     Returns:
         :data:`READING_METADATA_COLUMNS` or an empty list.

@@ -151,6 +151,87 @@ def test_incremental_writer_without_metadata_is_unchanged(tmp_path) -> None:
         assert "Reading metadata" not in handle.read()
 
 
+def test_incremental_writer_adds_the_columns_when_metadata_starts_later(
+    tmp_path,
+) -> None:
+    """A first batch without range or status must not drop later values."""
+    writer = IncrementalCSVWriter()
+    out = writer.start(
+        technique="ca", params={"cr": "2u"}, device_info={}, channels=[1, 2],
+        output_dir=str(tmp_path),
+    )
+    writer.flush_points([
+        DataPoint(0.0, 1, {"current": 2e-7}),
+        DataPoint(0.0, 2, {"current": 3e-7}),
+    ])
+    writer.flush_points([
+        DataPoint(0.1, 1, {"current": 1.9e-7}, current_range=3, current_status=0),
+    ])
+    writer.flush_points([
+        DataPoint(0.2, 1, {"current": 9e-8}, current_range=2, current_status=4),
+        DataPoint(0.2, 2, {"current": 3e-7}),
+    ])
+    paths = writer.finish()
+
+    path = os.path.join(out, "ch01.csv")
+    header, rows = _rows(path)
+    assert header == [
+        "timestamp", "current", "set_potential", "potential",
+        "current_range", "current_status",
+    ]
+    assert [r[0] for r in rows] == ["0.0", "0.1", "0.2"]
+    assert [r[-2:] for r in rows] == [["", ""], ["3", "0"], ["2", "4"]]
+    # One legend line, just before the closing "#", as when the first
+    # batch carries the metadata.
+    with open(path, encoding="utf-8") as handle:
+        lines = handle.read().splitlines()
+    legend = [i for i, ln in enumerate(lines) if ln.startswith("# Reading")]
+    assert len(legend) == 1
+    assert lines[legend[0] + 1] == "#"
+    assert lines[0] == "# Technique: ca"
+
+    # Channel 2 never sent metadata: written as before.
+    header2, rows2 = _rows(os.path.join(out, "ch02.csv"))
+    assert header2 == ["timestamp", "current", "set_potential", "potential"]
+    assert len(rows2) == 2
+    assert sorted(os.listdir(out)) == ["ch01.csv", "ch02.csv"]
+    assert len(paths) == 2
+
+
+def test_a_failed_rewrite_keeps_the_file_and_the_run_going(
+    tmp_path, monkeypatch,
+) -> None:
+    import src.data.incremental_writer as incremental_writer
+
+    tried: list[str] = []
+
+    def locked_replace(src: str, dst: str) -> None:
+        tried.append(src)
+        raise OSError("file locked")
+
+    monkeypatch.setattr(incremental_writer.os, "replace", locked_replace)
+    writer = IncrementalCSVWriter()
+    out = writer.start(
+        technique="ca", params={}, device_info={}, channels=[1],
+        output_dir=str(tmp_path),
+    )
+    writer.flush_points([DataPoint(0.0, 1, {"current": 2e-7})])
+    writer.flush_points([
+        DataPoint(0.1, 1, {"current": 1.9e-7}, current_range=3, current_status=0),
+    ])
+    writer.flush_points([
+        DataPoint(0.2, 1, {"current": 9e-8}, current_range=2, current_status=4),
+    ])
+    writer.finish()
+    monkeypatch.undo()
+
+    header, rows = _rows(os.path.join(out, "ch01.csv"))
+    assert header == ["timestamp", "current", "set_potential", "potential"]
+    assert [r[0] for r in rows] == ["0.0", "0.1", "0.2"]
+    assert len(tried) == 1  # not tried again on the next batch
+    assert os.listdir(out) == ["ch01.csv"]
+
+
 # ---------------------------------------------------------------------------
 # .pssession: a CV with two scans
 # ---------------------------------------------------------------------------
