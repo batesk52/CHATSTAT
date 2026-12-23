@@ -9,6 +9,11 @@ driver already holds in one call and hands out complete lines from its own
 buffer. Reading one byte per call, as ``serial.Serial.readline`` does, costs
 four driver calls per byte on Windows and could not keep up with a
 chronoamperometry run at 200 points per second.
+
+A script start discards what an earlier run still sends until the line has
+been quiet for a moment (``_discard_stale_input_locked``). One purge is not
+enough when flow control was holding the instrument: the purge lets it send
+again, and the lines it held would be read as the start of the new run.
 """
 
 from __future__ import annotations
@@ -31,6 +36,13 @@ PARITY = serial.PARITY_NONE
 STOPBITS = serial.STOPBITS_ONE
 COMMAND_TIMEOUT = 5.0  # seconds for idle commands
 MEASUREMENT_TIMEOUT = 120.0  # seconds during measurements
+
+# Script start, after the abort command: the wait before the first purge
+# plus one quiet period is the 0.3 s the device has always been given.
+ABORT_SETTLE_S = 0.3
+STALE_QUIET_S = 0.1  # nothing received for this long: the line is quiet
+STALE_LIMIT_S = 3.0  # stop waiting for a quiet line after this long
+_STALE_CHUNK = 4096  # bytes taken per discarding read
 
 # Device response markers
 RESPONSE_OK = "*\n"
@@ -288,9 +300,7 @@ class PicoConnection:
                 # Abort any running script, then clear stale data
                 self._serial.write(b"Z\n")
                 self._serial.flush()
-                time.sleep(0.3)
-                self._serial.reset_input_buffer()
-                self._rx.clear()
+                self._discard_stale_input_locked()
 
                 # Enter script-loading mode
                 self._serial.write(b"e\n")
@@ -384,6 +394,48 @@ class PicoConnection:
             if not chunk:
                 return None
             buffer += chunk
+
+    def _discard_stale_input_locked(self) -> int:
+        """Throw away what an earlier run still sends. Hold the lock.
+
+        Called at a script start, after the abort command. A run that was
+        cut off while the reader was behind leaves the receive buffer full
+        and the instrument held by flow control, with more lines waiting
+        in it. The purge is what lets the instrument send again, so those
+        lines arrive after the purge: with one purge they were read as the
+        first points of the new run. Purge, then read and discard until
+        nothing has come for ``STALE_QUIET_S``. With nothing left over
+        this takes ``ABORT_SETTLE_S``, as the single purge did.
+
+        Returns:
+            Number of bytes that arrived after the purge.
+        """
+        port = self._serial
+        time.sleep(ABORT_SETTLE_S - STALE_QUIET_S)
+        port.reset_input_buffer()
+        self._rx.clear()
+        self._set_port_timeout_locked(STALE_QUIET_S)
+        late = 0
+        deadline = time.monotonic() + STALE_LIMIT_S
+        while True:
+            chunk = port.read(_STALE_CHUNK)
+            if not chunk:
+                break
+            late += len(chunk)
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "The device was still sending %.1f s after the abort; "
+                    "starting the script anyway.",
+                    STALE_LIMIT_S,
+                )
+                break
+        if late:
+            logger.warning(
+                "Discarded %d bytes of an earlier run that arrived after "
+                "the receive buffer was cleared.",
+                late,
+            )
+        return late
 
     def _set_port_timeout_locked(self, timeout: Optional[float]) -> None:
         """Set the port's read timeout if it differs. Hold the lock.

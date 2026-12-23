@@ -230,6 +230,26 @@ def test_a_whole_300_s_read_at_5_ms_keeps_time(qapp, laptop_screen) -> None:
     )
     run_s = _RUN_POINTS * _T_INTERVAL
     assert ended - started < run_s + 5.0
-    # One timeout for the whole run, and far fewer reads than bytes.
-    assert port.reconfigurations == 1
+    # One timeout for the script start and one for the whole run, and far
+    # fewer reads than bytes.
+    assert port.reconfigurations == 2
     assert port.read_calls < 3 * _RUN_POINTS
+
+
+def test_a_run_after_a_cut_off_run_has_only_its_own_points(qapp) -> None:
+    """On the instrument such a run began with 107 points of the one before.
+
+    The cut-off run had left the receive buffer full and more of its lines
+    in the instrument, held there by flow control (``held_lines``).
+    """
+    n_points = 400
+    port = FakePicoPort(_T_INTERVAL, n_points, held_lines=107)
+
+    engine, errors, _ended = _read_run(qapp, port, n_points, budget_s=30.0)
+
+    points = engine.result.data_points
+    assert errors == []
+    assert len(points) == n_points
+    # The lines of the earlier run carry current range 5, the run's own 2.
+    assert {p.current_range for p in points} == {2}
+    assert port.late_points == []

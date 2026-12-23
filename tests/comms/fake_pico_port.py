@@ -20,6 +20,11 @@ There is no device thread: the instrument's side is worked out from the
 clock on every call, so a reader that is kept from running still finds
 the lines the instrument sent in the meantime.
 
+``held_lines`` sets up what a cut-off run leaves behind: a full receive
+buffer, and lines of that run that flow control holds in the instrument.
+They arrive, at the speed of the line, once the buffer has room again, and
+that is first when someone purges it.
+
 The port counts what the reader did (``read_calls``, ``reconfigurations``)
 and what the instrument saw (``late_points``, ``max_backlog_lines``), so a
 test can say whether a run was read at the speed it was measured.
@@ -43,6 +48,7 @@ LINE_BYTES = 30
 DEFAULT_RX_CAPACITY = 2240 * LINE_BYTES
 
 STATUS_TIMING_NOT_MET = 1
+BYTES_PER_S = 23040  # 230400 baud, ten bits a byte
 
 
 def packet_line(index: int, status: int = 0, range_index: int = 2) -> bytes:
@@ -51,6 +57,10 @@ def packet_line(index: int, status: int = 0, range_index: int = 2) -> bytes:
     return (
         f"P{_POTENTIAL};{current},1{status:X},2{range_index:02X}\n"
     ).encode("ascii")
+
+
+# A line of an earlier run: told apart by its current range.
+STALE_LINE = packet_line(999, range_index=5)
 
 
 class FakePicoPort(io.RawIOBase):
@@ -71,6 +81,8 @@ class FakePicoPort(io.RawIOBase):
         reconfigure_s: Time one change of ``timeout`` takes.
         handoffs_per_read: Times a ``read`` call lets other threads have
             the interpreter lock (pyserial makes four driver calls).
+        held_lines: Lines of an earlier, cut-off run that flow control
+            holds in the instrument. The buffer starts full of that run.
     """
 
     def __init__(
@@ -83,6 +95,7 @@ class FakePicoPort(io.RawIOBase):
         resume_below: Optional[int] = None,
         reconfigure_s: float = 0.0,
         handoffs_per_read: int = 4,
+        held_lines: int = 0,
     ) -> None:
         super().__init__()
         self.is_open = True
@@ -100,6 +113,10 @@ class FakePicoPort(io.RawIOBase):
         self._handoffs = int(handoffs_per_read)
 
         self._rx = bytearray()
+        self._held = bytearray(STALE_LINE * int(held_lines))
+        self._released_at: Optional[float] = None
+        if held_lines:
+            self._rx += STALE_LINE * (self._capacity // LINE_BYTES)
         self._written = bytearray()
         self._loading = False
         self._running = False
@@ -114,6 +131,7 @@ class FakePicoPort(io.RawIOBase):
         self.read_calls = 0
         self.in_waiting_calls = 0
         self.reconfigurations = 0
+        self.purges = 0
         self.bytes_read = 0
         # What the instrument saw.
         self.late_points: list[int] = []
@@ -186,7 +204,9 @@ class FakePicoPort(io.RawIOBase):
         pass
 
     def reset_input_buffer(self) -> None:
+        self.purges += 1
         self._rx.clear()
+        self._release_held(time.perf_counter())
 
     def set_buffer_size(self, rx_size: int = 4096, tx_size: int = 0) -> None:
         pass
@@ -239,8 +259,23 @@ class FakePicoPort(io.RawIOBase):
             return now + 0.001
         return self._due(self._next)
 
+    def _release_held(self, now: float) -> None:
+        """Send the held lines of the earlier run once the buffer has room."""
+        if not self._held:
+            return
+        if self._released_at is None:
+            if len(self._rx) > self._resume_below:
+                return
+            self._released_at = now  # flow control lets go
+        due = int((now - self._released_at) * BYTES_PER_S)
+        count = min(len(self._held), due)
+        self._rx += self._held[:count]
+        del self._held[:count]
+        self._released_at += count / BYTES_PER_S
+
     def _advance(self, now: float) -> None:
         """Bring the instrument's side up to ``now``."""
+        self._release_held(now)
         if not self._running:
             return
         while self._next < self._n_points:

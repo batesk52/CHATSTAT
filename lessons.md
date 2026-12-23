@@ -13,6 +13,11 @@ Each lesson follows this pattern:
 ## Lessons
 
 - **Date:** 2026-12-23
+  **Mistake:** The run after a cut-off fast read began with 107 points of the cut-off run (3,107 points instead of 3,000). `send_script` cleared the receive buffer once, 0.3 s after the abort command.
+  **Root Cause:** The cut-off run had ended with the receive buffer full and the instrument held by flow control, with more lines waiting in it. Nothing reads after an abort, so the link stayed like that until the next start. A purge makes room, the instrument sends again, and what it held arrives after the purge. One purge after a fixed wait clears what has arrived, not what is still to come.
+  **Rule:** To clear a serial link that uses flow control, purge and then read and discard until nothing has come for a quiet period, with an upper limit, and log what came after the purge. A point count above `t_run / t_interval` means lines from somewhere else: compare the two after a run. Give a port double the state a failed run leaves behind (full buffer, lines held back), not only a clean start.
+
+- **Date:** 2026-12-23
   **Mistake:** Replacing the live plot's private point lists broke `examples/smoke/smoke_main_window.py` and `scripts/paper_screenshots.py`, which read them. The search for users of the lists had covered `src/` and `tests/` only, and the full test run passed; the smoke scripts, run last, showed it.
   **Root Cause:** Scripts outside `src/` and `tests/` reach into private attributes, and the search stopped at the folders the test suite covers.
   **Rule:** Before removing or renaming an attribute, search the whole repository (`examples/`, `scripts/` and `docs/` too). Give outside scripts a public method in place of a private field (`LivePlotWidget.point_counts()`). Run the smoke scripts before the first "the suite is green", not after it. The smoke scripts read the person's settings file: while a window is in use on the computer, run them with `app_settings._DEFAULT_SETTINGS_FILE` pointed at an empty temporary file, so a second window does not try the MCP port of the first.
