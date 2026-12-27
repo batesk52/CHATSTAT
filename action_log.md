@@ -158,6 +158,14 @@ Task tracking for this repository.
 
 ## Blocked/Notes
 
+- [WAITING | 2026-12-26] **Three pull requests wait for a merge into main; the next chat on this repository starts here.** The owner, 12/26: "I want you to create a PR, and prepare the desktop agent to take what we have and merge." Merging still needs his word in the chat that does it.
+  - **#15** `feature/ca-range-status` (range and status with every point; fixed range for CA). Checked on the instrument overnight 12/22 to 12/23, 195 CA runs on one channel: range and status came with all 195 curves, a fixed range held one range in 110 of 110 runs, auto switched range in 12 runs and each switch was recorded, no overload after the first 5 s. Not done: three files opened in PSTrace, the open-lead check in the window, the current against a known resistor.
+  - **#17** `fix/fast-ca-realtime` (block reader, clipped live plot, discard at script start). Reason: on the instrument on 12/23, CA at 0.005 s for 60 s took 442 s to arrive, 0.02 s for 300 s took 732 s, and the run after a cut-off one began with 107 of its points. Whole suite on the branch: 1267 passed, 2 skipped, 1 xfailed. **Not run on the instrument, and it changes the reader every technique uses.**
+  - **#16** `feature/ca-acquisition-frac` (optional `acquisition_frac` on `run_ca`; scripts without it are unchanged). Whole suite on the branch: 1469 passed, 1 skipped, 1 xfailed. One read on the instrument from this branch without the parameter came back as before (12/26, 3,000 points). **The setting itself has never been sent to the instrument.**
+  - **Order.** #16 and #17 are cut from #15 at 79fa6c0. (1) Merge #15 into main with a merge commit (`gh pr merge 15 --merge`). (2) Point the other two at main if GitHub has not (`gh pr edit 16 --base main`, `gh pr edit 17 --base main`). (3) Merge #16 and #17, either one first: they merge cleanly with main and with each other (`git merge-tree`, 12/26). (4) Run the whole suite on main: `QT_QPA_PLATFORM=offscreen python -m pytest -q` (about 7 minutes). On the laptop, main with all three merged in a throw-away checkout gave 1507 passed, 2 skipped, 1 xfailed (12/26).
+  - **After the merge, before a read day, on the instrument:** CA at 0.005 s for 60 s arrives in about 60 s with no late points; one CA at 0.1 s for 30 s and one CV look as before. Until then the laptop reads from `feature/ca-range-status` as it did on the night.
+  - **Left open in the code:** the general number formatter writes one third as an 18-digit integer (#16 rounds its own literal and leaves the formatter alone); the window has no field for `acquisition_frac`; ChatStat does not average points (the noise work found that the mean over 0.1 s of a faster read removes folded mains hum; nothing of that is built). No uncommitted code on the laptop. One stash from 2026-10-27 is labelled as superseded by pull requests 1 and 2 and was left alone.
+
 ---
 
 ## Task Format Guide
