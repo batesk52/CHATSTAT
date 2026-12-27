@@ -80,8 +80,13 @@ Embedded language-model agent.
 - `disconnect() -> None`
 - `send_command(cmd: str) -> str`
 - `send_script(lines: list[str]) -> None` - refuses any line that contains a line break
-- `read_response() -> str`
+- `read_response(timeout: float | None = None) -> str` - one complete line, or an empty string when the port stayed silent for `timeout`
+- `set_timeout(timeout: float) -> None` - the timeout of commands and of `read_response()` without an argument
 - `get_firmware_version() -> str`
+
+**Reading in blocks.** `read_response` hands out lines from the connection's own buffer (`_rx`) and fills it with everything the driver holds in one call (`in_waiting`, then one `read`); with nothing waiting it blocks for the first byte of the next block. A line is handed out only when its line feed has arrived, so a timeout in the middle of a line returns an empty string and keeps the start for the next call. `serial.Serial.readline` must not be used on the data path: it reads one byte per call, and each call is four driver calls on Windows, about 120 for one 30-byte chronoamperometry line. The port's own timeout is changed only when a read needs a different value (`_set_port_timeout_locked`): pyserial reconfigures the whole port on every assignment, also of the value it already has, so setting it before each line and putting it back afterwards cost two reconfigurations per data point. Every reader states the timeout it needs: `read_response` its argument or the command timeout, `send_command` the command timeout. `send_command`, `send_script` and `wait_until_idle` drop what is left in `_rx`, since those bytes belong to an earlier exchange. The blocking read is made outside the write lock, so abort, halt and resume can be written while a read waits. `tests/comms/test_buffered_reader.py` checks all of this on a port double; `tests/comms/fake_pico_port.py` is a port double with a simulated instrument behind it (its own clock, a receive buffer of fixed size, flow control that makes the instrument late, and counters for read calls and port reconfigurations).
+
+**Script start.** `send_script` sends the abort command and then calls `_discard_stale_input_locked`: wait 0.2 s, purge the receive buffer, then read and discard until nothing has come for 0.1 s (0.3 s in all when nothing is left over, as before; 3 s at most). One purge is not enough after a run that was cut off with the reader behind: the buffer is full, flow control holds the instrument, and the purge is what lets it send the lines it still holds. They arrive after the purge and look like data of the new run. What arrives after the purge is counted and logged as a warning (`tests/comms/test_script_start_discard.py`).
 
 #### `protocol.py`
 **Purpose:** MethodSCRIPT data packet parsing and variable type mapping
@@ -259,6 +264,16 @@ the previous version's view.
 - `clear() -> None`
 - `set_axes(x_label: str, y_label: str) -> None`
 - `set_technique(technique: str) -> None` - configure the axes for a technique (`_TECHNIQUE_AXES`)
+- `point_counts() -> dict[int, int]` - points held per channel, drawn yet or not
+
+**Redraw budget.** A redraw runs on the GUI thread and holds the interpreter, so the engine thread reads nothing from the serial port while it lasts. The cost of a redraw must therefore not grow with the run, and the plot must not redraw back to back:
+- `add_point` appends to growing numpy arrays (`_CurveBuffer`) and marks the channel; the render timer runs only while a channel is marked, so an idle plot tab costs nothing.
+- On a time axis (`x_var == "time"`: CA, CP, OCP and the others) the plot item draws reduced (`_set_reduced_drawing`): clipped to the view, and one low/high pair per pixel column (`setDownsampling(auto=True, mode="peak")`, `autoDownsampleFactor` 1). The painter gets about two thousand points however long the run is, a one-sample spike stays visible, and zooming in shows every point. The setting is made on the plot item, which copies it onto every curve added to it. Sweeps (X is the potential, forward and back) and Nyquist plots are drawn in full; a time series whose X goes backwards falls back to full drawing.
+- `_LiveCurve` gives the view the bounds of the data, not of the reduced curve pyqtgraph would use. The reduced curve ends half a pixel column inside the data, so a view that follows it moves again after every repaint and one data update costs several repaints.
+- `_flush_dirty` brings the view range up to date before the paint (`scene().prepareForPaint()`); left to the paint event, the range change asks for a second full repaint.
+- The wait before the next redraw is `REDRAW_PAUSE_FACTOR` (4) times what the last one cost, the hand-over of the data plus the repaint that followed (timed in `paintEvent`), between 33 ms and 2 s. The plot so takes at most about a fifth of the GUI thread: a slow screen gets fewer frames, the reader is never starved.
+
+`tests/gui/test_live_plot_redraw_budget.py` checks each of these; `tests/engine/test_fast_ca_realtime.py` runs a 300 s chronoamperometry read at 0.005 s (60,000 points) from the simulated instrument through the real connection, engine thread and live plot, with every repaint holding the interpreter as long as it did on a laptop screen, and checks that the instrument is never stopped by a full receive buffer. `BodePlotWidget` still redraws its whole curves on a timer that always runs; EIS sends a few points a second at most, so it has not mattered there.
 
 #### `controls.py`
 **Purpose:** Control panels
@@ -349,6 +364,7 @@ On completion -> exporters write CSV / .pssession (CSV already on disk if auto-s
 ### Pattern: Signal-driven data pipeline
 **Where used:** engine-to-GUI communication
 **Why:** Qt signals are thread-safe and decouple the serial I/O thread from the GUI thread. The engine never touches GUI objects directly.
+**Limit:** the two threads still share one interpreter lock. Work on the GUI thread that grows with the number of points (a full redraw, a copy of the data) takes reading time from the engine thread; when the reader falls about 65 kB behind, flow control stops the instrument and the data get gaps (status bit "timing not met"). Per-point and per-redraw work on either thread must cost the same at the end of a run as at its start. The time of a data point is the time its line was read (`time.monotonic()` in the engine), not the time the instrument sampled it.
 
 ### Pattern: Script template composition
 **Where used:** technique script generation

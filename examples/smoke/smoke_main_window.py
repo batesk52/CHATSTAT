@@ -196,7 +196,7 @@ def main() -> int:
         failures.append("data_point_ready never fired on the mock engine")
     # The SAME signal feeds the plot handler: points must be in the
     # live plot widget's per-channel buffers.
-    plot_points = window._plot_container.nyquist._x_data.get(1, [])
+    plot_points = window._plot_container.nyquist.point_counts().get(1, 0)
     if not plot_points:
         failures.append(
             "mock data_point_ready did not reach the plot handler "
