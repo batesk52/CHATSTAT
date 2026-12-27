@@ -554,8 +554,10 @@ class MainWindow(QMainWindow):
         ``_run_in_progress`` is set, so the technique change does not
         touch the plot tabs. Values the panel cannot show (for example a
         current range its list does not hold) are named in the status bar
-        and the field keeps its old value. Display only: a failure is
-        logged and never affects the run.
+        and the field keeps its old value. An optional field (the CA
+        measuring share) shows the run's value and is emptied when the run
+        has none, so it never shows a share the run did not use. Display
+        only: a failure is logged and never affects the run.
         """
         config = self._pending_agent_config
         if config is None:
@@ -581,7 +583,9 @@ class MainWindow(QMainWindow):
                     started,
                 )
                 return
-            skipped = self._tech_panel.set_params(config.params)
+            skipped = self._tech_panel.set_params(
+                config.params, complete=True
+            )
             self._tech_panel.clear_preset_selection()
             if skipped:
                 shown = ", ".join(
@@ -1451,6 +1455,15 @@ class MainWindow(QMainWindow):
         technique = self._tech_panel.selected_technique()
         params = self._tech_panel.get_params()
 
+        # An optional field (the CA measuring share) that holds a value
+        # which cannot be used: refuse here, in the form's words. The run
+        # must never start with the instrument's default instead.
+        problem = self._tech_panel.param_problem()
+        if problem:
+            QMessageBox.warning(self, "Invalid Setting", problem)
+            self.statusBar().showMessage(f"Not started: {problem}")
+            return
+
         # The wiring table gives WE + RE/CE; the internal label the run
         # records is derived from it, never chosen.
         channels, re_ce_channels = self._wiring_panel.selected_pairs()
@@ -2110,6 +2123,13 @@ class MainWindow(QMainWindow):
     @pyqtSlot()
     def _on_save_preset(self) -> None:
         """Prompt the user for a name and save current settings."""
+        # A preset must not keep a value the next run would refuse.
+        problem = self._tech_panel.param_problem()
+        if problem:
+            QMessageBox.warning(self, "Preset Not Saved", problem)
+            self.statusBar().showMessage(f"Preset not saved: {problem}")
+            return
+
         name, ok = QInputDialog.getText(
             self,
             "Save Preset",
@@ -2211,7 +2231,9 @@ class MainWindow(QMainWindow):
                 return
 
         self._tech_panel.set_technique(preset.technique)
-        self._tech_panel.set_params(preset.params)
+        # A preset is a whole configuration: an optional field it does
+        # not name (the CA measuring share) is emptied, not left as it was.
+        self._tech_panel.set_params(preset.params, complete=True)
 
         # Restore the preset's wiring into the table. A preset that names
         # the external or on-board wiring with no RE/CE list means every

@@ -45,7 +45,6 @@ from src.agent.setup_wiring import (
 from src.data.models import default_re_ce_channel
 from src.data.presets import Preset, read_preset_file, write_preset_file
 from src.data.sequence import Sequence, SequenceStep
-from src.techniques.scripts import optional_params
 
 logger = logging.getLogger(__name__)
 
@@ -112,17 +111,13 @@ def _config_from_step(
             f"'{SETUP_ARG}' (a setup name from device_status)."
         )
     args = dict(step.get("params") or {})
-    # A parameter with no default has no field in the window. Saved in a
-    # preset or a step, a run started there would leave it out without
-    # saying so; it stays a setting of a single run for now.
-    unsaved = sorted(set(args) & set(optional_params(str(technique))))
-    if unsaved:
-        raise ValueError(
-            f"{', '.join(unsaved)} cannot be saved in a preset or a "
-            "sequence step: the window has no field for it, so a run "
-            "started there would leave it out. Give it to the run tool "
-            "for a single run instead."
-        )
+    # An optional parameter (one with no default, such as the CA
+    # acquisition_frac) is saved when it is given. The window's form has
+    # a field for every optional parameter, so a run started there from
+    # the saved preset or step uses it too
+    # (tests/gui/test_ca_acquisition_frac_form.py checks that for every
+    # technique). build_technique_config still refuses a wrong value, and
+    # the key on a technique that does not take it.
     args["channels"] = step.get("channels")
     mode = step.get("electrode_config_mode")
     if mode:
@@ -534,7 +529,10 @@ def build_preset_tools(
                             "additionalProperties": True,
                             "description": (
                                 "Technique parameters to store (omitted keys "
-                                "fall back to defaults)."
+                                "fall back to defaults). A CA preset keeps "
+                                "acquisition_frac when it is given here; "
+                                "left out, the preset has none and its runs "
+                                "use the instrument's default."
                             ),
                         },
                         "channels": _channels_schema,
@@ -592,7 +590,12 @@ def build_preset_tools(
                                     "params": {
                                         "type": "object",
                                         "additionalProperties": True,
-                                        "description": "Technique parameters for this step.",
+                                        "description": (
+                                            "Technique parameters for this "
+                                            "step. A CA step keeps "
+                                            "acquisition_frac when it is "
+                                            "given here."
+                                        ),
                                     },
                                     "channels": _channels_schema,
                                     SETUP_ARG: _setup_schema,

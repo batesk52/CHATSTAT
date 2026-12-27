@@ -100,8 +100,10 @@ def test_the_key_and_where_it_is_offered() -> None:
     assert optional_params("CA") == ("acquisition_frac",)
 
 
-def test_it_has_no_default_so_the_window_form_is_unchanged() -> None:
-    # The GUI builds one field per default; this parameter is not one.
+def test_it_has_no_default() -> None:
+    # Not a default, so a run that does not give it has no such key. The
+    # window's form has a field for it that starts empty, and an empty
+    # field leaves the key out (tests/gui/test_ca_acquisition_frac_form.py).
     assert ACQUISITION_FRAC_KEY not in technique_params("ca")
     for defaults in _DEFAULTS.values():
         assert ACQUISITION_FRAC_KEY not in defaults

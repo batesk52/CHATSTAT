@@ -41,6 +41,7 @@ from PyQt6.QtWidgets import (
 from src.data.presets import PresetManager
 from src.data.sequence import Sequence, SequenceStep
 from src.engine.sequence_runner import SequenceRunner
+from src.gui.parameter_form import optional_param_problem
 from src.gui.sequence_step_widget import SequenceStepWidget
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,24 @@ class SequencePanel(QWidget):
         steps = [w.step() for w in self._step_widgets()]
         return Sequence(name=name, steps=steps)
 
+    def step_problem(self) -> Optional[str]:
+        """Name the first step whose optional setting cannot be used.
+
+        A step's form may hold a measuring share that is not a number
+        greater than 0 and less than 1. Run and Save ask here first, so
+        such a step is refused with its number and the name of the field,
+        and is never run or saved with another value.
+
+        Returns:
+            One sentence that starts with the step's number, or ``None``.
+        """
+        for index, widget in enumerate(self._step_widgets(), start=1):
+            step = widget.step()
+            problem = optional_param_problem(step.technique, step.params)
+            if problem:
+                return f"Step {index}: {problem}"
+        return None
+
     def load_sequence(self, sequence: Sequence) -> None:
         """Replace the stack with a sequence's steps.
 
@@ -385,6 +404,10 @@ class SequencePanel(QWidget):
     @pyqtSlot()
     def _on_save_sequence(self) -> None:
         """Save the current sequence to a chosen ``*.mux16seq`` file."""
+        problem = self.step_problem()
+        if problem:
+            QMessageBox.warning(self, "Sequence Not Saved", problem)
+            return
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save sequence",
@@ -471,6 +494,14 @@ class SequencePanel(QWidget):
         if not sequence.steps:
             QMessageBox.information(
                 self, "Empty Sequence", "Add at least one step first."
+            )
+            return
+        problem = self.step_problem()
+        if problem:
+            QMessageBox.warning(
+                self,
+                "Invalid Sequence",
+                f"Cannot start the sequence: {problem}",
             )
             return
 
