@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import math
+from fractions import Fraction
 from typing import Any
 
 from src.comms.mux import MuxController
@@ -238,6 +239,35 @@ ACQUISITION_FRAC_TECHNIQUES = ("ca",)
 #: interval.
 _ACQUISITION_FRAC_DECIMALS = 6
 
+#: The optional CA parameter that averages fast samples into stored points.
+#: With ``samples_per_point`` = N the instrument is given the interval
+#: ``t_interval / N`` (the only change to the script) and the engine stores
+#: the mean of every N samples as one point, so ``t_interval`` stays the
+#: spacing of the stored points and ``t_run`` the length of the run. With
+#: ``t_interval`` 0.1 and N 50 a stored point is the mean of 100 ms: six
+#: mains cycles at 60 Hz and five at 50 Hz, so mains pickup averages out
+#: whatever the instrument's own measuring time is. The key is not in
+#: ``_DEFAULTS``: left out, the script is the one CA has always sent and
+#: nothing is averaged.
+SAMPLES_PER_POINT_KEY = "samples_per_point"
+
+#: Techniques that accept :data:`SAMPLES_PER_POINT_KEY`. ``ca_alt_mux`` is
+#: not one of them: it has its own ``samples_per_visit``.
+SAMPLES_PER_POINT_TECHNIQUES = ("ca",)
+
+#: The shortest interval the instrument is given when samples are averaged,
+#: in microseconds (0.002 s). Measured on an EmStat Pico: 500 samples a
+#: second arrive on time; at 1000 a second nearly every sample carries the
+#: status "timing not met".
+_MIN_SAMPLE_INTERVAL_US = 2000
+
+#: The optional parameters, in the order the forms show them, each with
+#: the techniques that accept it.
+_OPTIONAL_PARAMS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (ACQUISITION_FRAC_KEY, ACQUISITION_FRAC_TECHNIQUES),
+    (SAMPLES_PER_POINT_KEY, SAMPLES_PER_POINT_TECHNIQUES),
+)
+
 
 def optional_params(technique: str) -> tuple[str, ...]:
     """Parameter names a technique accepts that have no default value.
@@ -254,9 +284,8 @@ def optional_params(technique: str) -> tuple[str, ...]:
     Returns:
         The optional parameter names; empty for most techniques.
     """
-    if str(technique).lower() in ACQUISITION_FRAC_TECHNIQUES:
-        return (ACQUISITION_FRAC_KEY,)
-    return ()
+    name = str(technique).lower()
+    return tuple(key for key, offered in _OPTIONAL_PARAMS if name in offered)
 
 
 def validate_acquisition_frac(technique: str, params: Any) -> float | None:
@@ -329,6 +358,187 @@ def format_acquisition_frac(value: float) -> str:
         ACQUISITION_FRAC_TECHNIQUES[0], {ACQUISITION_FRAC_KEY: value}
     )
     return _format_si(rounded)
+
+
+def _si_literal_microseconds(literal: str) -> Fraction:
+    """Return the time a ``_format_si`` literal stands for, in microseconds."""
+    exponents = {prefix: exp for prefix, exp in _SI_TABLE if prefix != " "}
+    exponent = exponents.get(literal[-1:])
+    mantissa = literal if exponent is None else literal[:-1]
+    return Fraction(int(mantissa)) * Fraction(10) ** ((exponent or 0) + 6)
+
+
+def _nearest_divisors(total: int, count: int, most: int) -> list[int]:
+    """Return the divisors of *total* next below and next above *count*.
+
+    Only values from 2 to *most* count, and the search stops a few
+    thousand steps from *count*: the result is a hint in a message.
+    """
+    reach = 5000
+    below = next(
+        (
+            n
+            for n in range(count - 1, max(1, count - reach), -1)
+            if total % n == 0
+        ),
+        None,
+    )
+    above = next(
+        (
+            n
+            for n in range(count + 1, min(most, count + reach) + 1)
+            if total % n == 0
+        ),
+        None,
+    )
+    return [n for n in (below, above) if n is not None]
+
+
+def _sample_plan(technique: str, params: Any) -> tuple[int, int] | None:
+    """Check ``samples_per_point``; return ``(N, sample interval in us)``.
+
+    The rule behind :func:`validate_samples_per_point` and
+    :func:`sample_interval`; see the first for what is refused.
+    """
+    key = SAMPLES_PER_POINT_KEY
+    if not isinstance(params, dict) or key not in params:
+        return None
+    value = params[key]
+    if str(technique).lower() not in SAMPLES_PER_POINT_TECHNIQUES:
+        raise ValueError(
+            f"{key} is offered for {list(SAMPLES_PER_POINT_TECHNIQUES)} "
+            f"only; got technique {technique!r}"
+        )
+    whole = isinstance(value, int) or (
+        isinstance(value, float) and math.isfinite(value) and value == int(value)
+    )
+    if isinstance(value, bool) or not whole or value < 2:
+        raise ValueError(
+            f"{key} must be a whole number of 2 or more (the fast samples "
+            f"that are averaged into one stored point); got {value!r}."
+        )
+    count = int(value)
+
+    default = _DEFAULTS[SAMPLES_PER_POINT_TECHNIQUES[0]]["t_interval"]
+    t_interval = params.get("t_interval", default)
+    usable = (
+        not isinstance(t_interval, bool)
+        and isinstance(t_interval, (int, float))
+        and math.isfinite(t_interval)
+        and t_interval > 0
+    )
+    if not usable:
+        raise ValueError(
+            f"{key} needs t_interval to be a number above zero; got "
+            f"t_interval {t_interval!r}."
+        )
+    interval_s = float(t_interval)
+    interval_us = round(interval_s * 1e6)
+    if not math.isclose(
+        interval_s * 1e6, interval_us, rel_tol=1e-9, abs_tol=1e-6
+    ):
+        raise ValueError(
+            f"{key} needs t_interval in whole microseconds; got t_interval "
+            f"{interval_s!r} s."
+        )
+
+    most = interval_us // _MIN_SAMPLE_INTERVAL_US
+    if count > most:
+        asked = f"{key} {count} with t_interval {interval_s!r} s"
+        limit = (
+            f"at least {_MIN_SAMPLE_INTERVAL_US / 1e6:g} s between samples "
+            "(500 samples a second, the fastest the instrument keeps time at)"
+        )
+        if most < 2:
+            raise ValueError(
+                f"{asked} cannot be run: averaging needs {limit}, so "
+                f"t_interval must be {2 * _MIN_SAMPLE_INTERVAL_US / 1e6:g} s "
+                "or more."
+            )
+        raise ValueError(
+            f"{asked} gives the instrument {interval_s / count:g} s between "
+            f"samples, and it needs {limit}, so the largest {key} for this "
+            f"t_interval is {most}."
+        )
+
+    if interval_us % count:
+        near = _nearest_divisors(interval_us, count, most)
+        hint = (
+            f"use one that does, for example {' or '.join(map(str, near))}"
+            if near
+            else "use another t_interval"
+        )
+        raise ValueError(
+            f"{key} {count} does not divide t_interval {interval_s!r} s "
+            f"({interval_us} microseconds) into a sample interval of whole "
+            f"microseconds; {hint}."
+        )
+    sample_us = interval_us // count
+    if _si_literal_microseconds(_format_si(sample_us / 1e6)) != sample_us:
+        # _format_si works on a float: a sample interval of some fourteen
+        # digits (months) is not written exactly. No read is that slow;
+        # the check keeps the script from ever carrying another interval.
+        raise ValueError(
+            f"{key} {count} with t_interval {interval_s!r} s gives a sample "
+            f"interval of {sample_us} microseconds, which the script cannot "
+            "carry exactly; use a t_interval with fewer digits."
+        )
+    return count, sample_us
+
+
+def validate_samples_per_point(technique: str, params: Any) -> int | None:
+    """Check ``samples_per_point`` and return the number of samples.
+
+    Called where every run is built (``TechniqueConfig``) and again by
+    :func:`generate`, so a wrong value is refused before any script exists.
+
+    The value must be an integer of 2 or more; a float is taken only when
+    it has no fractional part (``50.0``, as JSON may carry it). The
+    instrument is then given ``t_interval / N``, which must be at least
+    0.002 s, and ``t_interval`` in whole microseconds must be divisible by
+    N, so that the sample interval in the script is exact and N samples
+    span ``t_interval`` exactly. ``t_interval`` is read from *params*; a
+    missing one is the CA default.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The technique parameters; a missing key means "not set".
+
+    Returns:
+        N as an ``int``, or ``None`` when the key is missing (every sample
+        is then stored, as before).
+
+    Raises:
+        ValueError: If the value or its ``t_interval`` breaks a rule above,
+            or the technique is outside
+            :data:`SAMPLES_PER_POINT_TECHNIQUES`. The message names the
+            numbers.
+    """
+    plan = _sample_plan(technique, params)
+    return None if plan is None else plan[0]
+
+
+def sample_interval(technique: str, params: Any) -> float:
+    """Seconds between two samples the instrument takes in a timed loop.
+
+    This is the interval the script gives the instrument: ``t_interval``,
+    or ``t_interval / samples_per_point`` when a CA run averages samples.
+    Code that needs the instrument's rate (not the spacing of the stored
+    points) asks here.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The technique parameters.
+
+    Raises:
+        ValueError: As :func:`validate_samples_per_point`.
+    """
+    plan = _sample_plan(technique, params)
+    if plan is not None:
+        return plan[1] / 1e6
+    defaults = _DEFAULTS.get(str(technique).lower(), {})
+    source = params if isinstance(params, dict) else {}
+    return float(source.get("t_interval", defaults.get("t_interval", 0.1)))
 
 
 def next_larger_eis_range(cr: str) -> str | None:
@@ -970,10 +1180,20 @@ def _gen_cv(params: dict[str, Any]) -> list[str]:
 
 
 def _gen_ca(params: dict[str, Any]) -> list[str]:
-    """Generate meas_loop_ca script body."""
+    """Generate meas_loop_ca script body.
+
+    ``samples_per_point`` (:data:`SAMPLES_PER_POINT_KEY`) changes one
+    value, the loop's interval: it becomes ``t_interval / N``, so the
+    instrument sends N samples for every stored point and the engine
+    stores their mean. ``t_run`` is unchanged. Without the key the line is
+    the one CA has always sent.
+    """
     e_dc = _format_si(params.get("e_dc", 0.2))
     t_run = _format_si(params.get("t_run", 10.0))
-    t_interval = _format_si(params.get("t_interval", 0.1))
+    if SAMPLES_PER_POINT_KEY in params:
+        t_interval = _format_si(sample_interval("ca", params))
+    else:
+        t_interval = _format_si(params.get("t_interval", 0.1))
     lines: list[str] = []
     lines.append(
         f"meas_loop_ca p c {e_dc} {t_interval} {t_run}"
@@ -1331,6 +1551,7 @@ def generate(
     merged.update(params)
     validate_range_mode(technique, merged)
     validate_acquisition_frac(technique, merged)
+    validate_samples_per_point(technique, merged)
 
     # Build preamble
     if preamble_fn == _preamble_ocp:

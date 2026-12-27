@@ -96,8 +96,9 @@ def _frac_lines(script: list[str]) -> list[str]:
 def test_the_key_and_where_it_is_offered() -> None:
     assert ACQUISITION_FRAC_KEY == "acquisition_frac"
     assert ACQUISITION_FRAC_TECHNIQUES == ("ca",)
-    assert optional_params("ca") == ("acquisition_frac",)
-    assert optional_params("CA") == ("acquisition_frac",)
+    # CA has a second optional parameter since samples_per_point.
+    assert optional_params("ca") == ("acquisition_frac", "samples_per_point")
+    assert optional_params("CA") == ("acquisition_frac", "samples_per_point")
 
 
 def test_it_has_no_default() -> None:

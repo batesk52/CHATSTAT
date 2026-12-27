@@ -480,10 +480,11 @@ class TechniquePanel(QGroupBox):
     def get_params(self) -> dict[str, Any]:
         """Collect current parameter values from the fields.
 
-        An optional field left empty (the CA measuring share) gives no
-        key at all, so the run's script is unchanged. A value in it that
-        cannot be used is returned as typed; :meth:`param_problem` names
-        it and ``TechniqueConfig`` refuses it.
+        An optional field left empty (the CA measuring share, the CA
+        samples per point) gives no key at all, so the run's script is
+        unchanged. A value in it that cannot be used is returned as
+        typed; :meth:`param_problem` names it and ``TechniqueConfig``
+        refuses it.
 
         Returns:
             Dict mapping parameter names to their current values.
@@ -529,10 +530,11 @@ class TechniquePanel(QGroupBox):
           extra item, so they never pile up). A current range the list
           does not hold is never added.
 
-        An optional field (the CA measuring share) is different, because
-        it can show anything: a number is shown, ``None`` empties it, and
-        a value that cannot be used is shown as it is, so the next Start
-        refuses it instead of running with another value.
+        An optional field (the CA measuring share, the CA samples per
+        point) is different, because it can show anything: a number is
+        shown, ``None`` empties it, and a value that cannot be used is
+        shown as it is, so the next Start refuses it instead of running
+        with another value.
 
         Args:
             params: Dict mapping parameter names to values.
@@ -838,6 +840,7 @@ class TechniquePanel(QGroupBox):
         return create_param_widget(
             name, default, self.params_changed.emit,
             getattr(self, "_param_technique", None),
+            self._param_widgets,
         )
 
 

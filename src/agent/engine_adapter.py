@@ -944,10 +944,11 @@ def build_technique_config(
 
     Starts from ``technique_params(technique)`` and overlays the user
     args.  Unknown parameter keys are rejected with a message listing
-    the allowed keys (the defaults plus ``optional_params(technique)``,
-    such as the CA ``acquisition_frac``).  Wiring validation (electrode
-    mode, RE/CE list, channel ranges) is delegated to ``TechniqueConfig.__post_init__``;
-    its ``ValueError`` is re-raised with a clean message.
+    the allowed keys (the defaults plus ``optional_params(technique)``:
+    the CA ``acquisition_frac`` and ``samples_per_point``).  Wiring
+    validation (electrode mode, RE/CE list, channel ranges) is delegated to
+    ``TechniqueConfig.__post_init__``, which also checks the optional
+    parameters; its ``ValueError`` is re-raised with a clean message.
 
     Args:
         technique: Technique identifier (case-insensitive, e.g.

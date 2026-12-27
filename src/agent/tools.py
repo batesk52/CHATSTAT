@@ -43,6 +43,7 @@ from src.techniques.scripts import (
     EIS_CURRENT_RANGES,
     EIS_RANGE_MODES,
     RANGE_MODES,
+    SAMPLES_PER_POINT_KEY,
 )
 
 logger = logging.getLogger(__name__)
@@ -222,6 +223,43 @@ def _acquisition_frac_prop() -> dict[str, Any]:
     }
 
 
+def _samples_per_point_prop() -> dict[str, Any]:
+    """Schema for the CA samples averaged into one stored point."""
+    return {
+        "type": "integer",
+        "minimum": 2,
+        "description": (
+            "Number of fast samples the instrument measures for every "
+            "stored point: an integer of 2 or more. The mean of each "
+            "samples_per_point samples is stored as one point. t_interval "
+            "stays the spacing of the stored points and t_run the length "
+            "of the run; the instrument is given the interval t_interval / "
+            "samples_per_point. Left out, every sample is stored and the "
+            "script is unchanged. With t_interval 0.1 and "
+            "samples_per_point 50 the instrument samples every 0.002 s and "
+            "each stored point is the mean of 100 ms, a whole number of "
+            "mains cycles at both 50 Hz (5) and 60 Hz (6), so mains pickup "
+            "averages out. Measured on an EmStat Pico on 2026-12-27 with a "
+            "dry electrode: a read at 500 samples a second, averaged in "
+            "100 ms blocks, left 0.10 nA of scatter on battery power and "
+            "0.33 nA with a laptop charger plugged in, where a default "
+            "read left 5 to 12 nA. That averaging was done afterwards on "
+            "saved fast reads; this setting itself has not yet run on the "
+            "instrument. Limit: t_interval / samples_per_point >= 0.002 "
+            "(500 samples a second arrive on time; at 1000 a second nearly "
+            "every sample is late), and samples_per_point must divide "
+            "t_interval exactly in whole microseconds. A stored point is "
+            "flagged overloaded and carries the status bits "
+            "(timing_not_met too) if any of its samples did; its range is "
+            "null when its samples were not all on one range. Samples "
+            "left over at the end of a run are dropped. acquisition_frac, "
+            "when also given, applies to each fast sample. It removes "
+            "mains pickup only, not slow changes of the cell's own "
+            "current. Set it only when the user asks."
+        ),
+    }
+
+
 def _bw_prop() -> dict[str, Any]:
     """Schema for the potentiostat bandwidth."""
     return _num("Potentiostat bandwidth in Hz (default 400).")
@@ -354,7 +392,12 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "acquisition_frac (optional) sets the share of each "
                 "interval in which the instrument measures; the value "
                 "used comes back in 'params', and it is absent there "
-                "when the run used the instrument's default."
+                "when the run used the instrument's default. "
+                "samples_per_point (optional) makes the instrument take "
+                "that many fast samples for every stored point and "
+                "stores their mean, which averages mains pickup out; "
+                "every count and value in the result is then of the "
+                "stored points, t_interval apart."
                 + _RUN_RULES
             ),
             "input_schema": _measurement_schema({
@@ -365,7 +408,9 @@ def build_tool_defs() -> list[dict[str, Any]]:
                     "Total run time in seconds (default 10)."
                 ),
                 "t_interval": _num(
-                    "Sampling interval in seconds (default 0.1)."
+                    "Sampling interval in seconds (default 0.1): the "
+                    "spacing of the stored points, with or without "
+                    "samples_per_point."
                 ),
                 "t_eq": _num(
                     "Equilibration time in seconds (default 0)."
@@ -374,6 +419,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "bw_hz": _bw_prop(),
                 "range_mode": _range_mode_prop(),
                 ACQUISITION_FRAC_KEY: _acquisition_frac_prop(),
+                SAMPLES_PER_POINT_KEY: _samples_per_point_prop(),
             }),
         },
         {
@@ -777,7 +823,9 @@ def _make_measurement_handler(
         # A model may send null for an option it does not use; that is
         # "not given" (the default), as for electrode_setup. Any other
         # wrong value is refused where the run is built.
-        for option in ("range_mode", ACQUISITION_FRAC_KEY):
+        for option in (
+            "range_mode", ACQUISITION_FRAC_KEY, SAMPLES_PER_POINT_KEY
+        ):
             if option in args and args[option] is None:
                 del args[option]
         return await runner(
