@@ -13,7 +13,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
 
-from src.techniques.scripts import validate_range_mode
+from src.techniques.scripts import (
+    ACQUISITION_FRAC_KEY,
+    validate_acquisition_frac,
+    validate_range_mode,
+)
 
 #: A MethodSCRIPT current-range token: integer mantissa plus an optional
 #: SI prefix (``100n``, ``2u``, ``1m``). The value is pasted verbatim into
@@ -184,6 +188,14 @@ class TechniqueConfig:
 
         # A wrong range_mode must be refused here, not run as autoranging.
         validate_range_mode(self.technique, self.params)
+
+        # A wrong acquisition fraction is refused here too. A good one is
+        # kept as the value the script will carry (six decimal places),
+        # so the saved parameters match the script. The caller's dict is
+        # left alone: the config gets its own copy when the value changes.
+        frac = validate_acquisition_frac(self.technique, self.params)
+        if frac is not None and self.params[ACQUISITION_FRAC_KEY] != frac:
+            self.params = {**self.params, ACQUISITION_FRAC_KEY: frac}
 
         if self.electrode_config_mode not in ELECTRODE_CONFIG_MODES:
             raise ValueError(
