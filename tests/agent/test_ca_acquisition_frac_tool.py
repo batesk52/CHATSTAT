@@ -59,14 +59,20 @@ def test_the_description_says_what_a_caller_needs_to_know() -> None:
     assert "Share of each sampling interval" in text
     assert "greater than 0 and less than 1" in text
     assert "default, 0.25" in text
-    # The two values for 60 Hz mains at a 0.1 s interval.
-    assert "0.3333" in text and "two whole cycles" in text
-    assert "0.1667" in text and "one cycle" in text
+    # The factor measured on the instrument (2026-12-27) and the two
+    # values it gives for 60 Hz mains at a 0.1 s interval.
+    assert "0.893" in text
+    assert "0.373 gives two whole cycles" in text
+    assert "0.1866 gives one cycle" in text
+    # One third is named as a value that is not whole cycles.
+    assert "0.3333 gives 29.8 ms" in text
+    assert "0.3333 gives 33.3 ms" not in text
     # The manual's warning, and how to check for it.
     assert "miss its sample times" in text
     assert "timing_not_met" in text
-    # Not presented as a proven fix.
-    assert "has not been measured on the instrument" in text
+    # What is shown, and what is not.
+    assert "On a dry strip" in text
+    assert "has not been measured in a cell with liquid" in text
     json.dumps(defs["run_ca"])
 
 
