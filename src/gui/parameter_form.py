@@ -125,8 +125,10 @@ PARAM_TOOLTIPS: dict[str, str] = {
         "electrode: reads at 500 samples a second, averaged in 100 ms "
         "blocks afterwards, left 0.10 nA of scatter on battery power and "
         "0.33 nA with a laptop charger plugged in, where a default read "
-        "left 5 to 12 nA. This setting itself has not yet run on the "
-        "instrument.</p></qt>"
+        "left 5 to 12 nA. This setting itself ran on the instrument the "
+        "same day with the electrode in liquid: over 40 s the current "
+        "moved by 1 to 2 nA where a default read moved by 18 to 21 nA."
+        "</p></qt>"
     ),
 }
 

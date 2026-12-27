@@ -77,7 +77,8 @@ def test_the_description_says_what_a_caller_needs_to_know() -> None:
     assert "0.33 nA with a laptop charger plugged in" in text
     assert "5 to 12 nA" in text
     assert "done afterwards on saved fast reads" in text
-    assert "this setting itself has not yet run on the instrument" in text
+    assert "This setting itself ran on the instrument" in text
+    assert "1 to 2 nA where a default read moved by 18 to 21 nA" in text
     # The limit.
     assert "t_interval / samples_per_point >= 0.002" in text
     # What a stored point carries of its samples.

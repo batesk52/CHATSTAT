@@ -234,7 +234,8 @@ def test_the_help_text_carries_the_measured_facts(qapp) -> None:
     assert "0.10 nA of scatter on battery power" in text
     assert "0.33 nA with a laptop charger plugged in" in text
     assert "5 to 12 nA" in text
-    assert "This setting itself has not yet run on the instrument" in text
+    assert "This setting itself ran on the instrument" in text
+    assert "1 to 2 nA where a default read moved by 18 to 21 nA" in text
     # The same figures as the run_ca tool description.
     from src.agent.tools import build_tool_defs
 
