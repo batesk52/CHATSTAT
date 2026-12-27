@@ -44,6 +44,14 @@ it, `ACQUISITION_FRAC` (the acquisition fraction, MethodSCRIPT
 the file. They are not keys PSTrace reads: no PSTrace key for the
 acquisition fraction has been verified, so none is mapped.
 
+A CA run that set `samples_per_point` has one more such line,
+`SAMPLES_PER_POINT` (for example `SAMPLES_PER_POINT=50`): the number of
+fast samples the application averaged into each stored point. The
+`T_INTERVAL` of that block stays the spacing of the stored points,
+which is also the spacing of the points in the file; the interval the
+instrument sampled at was `T_INTERVAL / SAMPLES_PER_POINT`. A file
+with this line has not been opened in PSTrace.
+
 ## Not yet verified (no reference file)
 - **DPV** pulse keys (`e_pulse`, `t_pulse`) — couldn't be confirmed
   without a native PSTrace DPV file, so DPV has been **deactivated**
