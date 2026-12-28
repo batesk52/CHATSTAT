@@ -236,6 +236,10 @@ class CSVExporter:
                 ch_data.channel,
             ):
                 f.write(line)
+            for line in samples_left_out_lines(
+                getattr(result, "samples_left_out", None), ch_data.channel
+            ):
+                f.write(line)
             for line in reading_metadata_header_lines(meta_columns):
                 f.write(line)
             f.write("#\n")
@@ -377,6 +381,25 @@ def electrode_provenance_lines(
     return [
         f"# Electrode config: {mode}\n",
         f"# RE/CE channel: {re_ce_for_ch}\n",
+    ]
+
+
+def samples_left_out_lines(samples_left_out: Any, channel: int) -> list[str]:
+    """Build the CSV header line that says how many samples were not stored.
+
+    Shared by both CSV writers, like :func:`electrode_provenance_lines`.
+
+    Args:
+        samples_left_out: ``MeasurementResult.samples_left_out``; None or
+            empty for a run without ``samples_per_point``, which gets no
+            line and is written as before.
+        channel: The channel this CSV file is for.
+    """
+    if not samples_left_out or channel not in samples_left_out:
+        return []
+    return [
+        f"# Samples left out: {samples_left_out[channel]} (measured, but "
+        "they did not fill a stored point; see samples_per_point)\n"
     ]
 
 

@@ -45,6 +45,7 @@ from src.techniques.scripts import (
     EIS_RANGE_MODES,
     RANGE_MODES,
     SAMPLES_PER_POINT_KEY,
+    expected_left_over,
     optional_params,
     technique_params,
     validate_acquisition_frac,
@@ -284,6 +285,40 @@ def optional_param_problem(
         except ValueError as exc:
             return field.problem(params[name], str(exc))
     return None
+
+
+def left_over_notice(
+    technique: str, params: Mapping[str, Any]
+) -> Optional[str]:
+    """Say, before a run, that its last samples will not fill a point.
+
+    With samples per point, a t run that is not a whole number of
+    t intervals ends inside a point. Those samples are measured but not
+    stored. The window says so before it starts such a run or a sequence
+    with one; the run itself is allowed.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: Parameters that :func:`optional_param_problem` accepts.
+
+    Returns:
+        Two sentences with the numbers, or ``None`` when every sample
+        will be stored or the run averages nothing.
+    """
+    if SAMPLES_PER_POINT_KEY not in optional_params(technique):
+        return None  # refused where the run is built
+    expected = expected_left_over(technique, dict(params))
+    if expected is None or not expected[1]:
+        return None
+    points, left_over = expected
+    values = {**technique_params(technique), **params}
+    return (
+        f"{PARAM_LABELS['t_run'][0]} {values['t_run']:g} s does not divide "
+        f"into {PARAM_LABELS['t_interval'][0]}s of {values['t_interval']:g} s: "
+        f"about {left_over} sample(s) at the end will not fill a point of "
+        f"{values[SAMPLES_PER_POINT_KEY]} samples and will be left out. "
+        f"Each channel will store {points} point(s)."
+    )
 
 
 def form_rows(

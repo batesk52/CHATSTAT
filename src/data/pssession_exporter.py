@@ -392,4 +392,11 @@ class PsSessionExporter:
             "ElectrodeConfigMode": electrode_mode,
             "ReCeChannels": list(re_ce_list),
         }
+        # Samples of a samples_per_point run that filled no stored point,
+        # per channel. ChatStat's own field; absent for every other run.
+        left_out = getattr(result, "samples_left_out", None)
+        if left_out:
+            session["SamplesLeftOut"] = {
+                str(ch): count for ch, count in left_out.items()
+            }
         return session

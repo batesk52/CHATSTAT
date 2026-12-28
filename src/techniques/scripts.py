@@ -518,6 +518,37 @@ def validate_samples_per_point(technique: str, params: Any) -> int | None:
     return None if plan is None else plan[0]
 
 
+def expected_left_over(technique: str, params: Any) -> tuple[int, int] | None:
+    """Stored points and left-over samples a whole CA run should give.
+
+    With ``samples_per_point`` a stored point needs N samples. The
+    instrument takes one sample per interval for as long as ``t_run``
+    lasts; what is left after the last full N is measured but not stored.
+    The counts are per channel and come from the two times the script
+    carries. A run that is stopped or paused leaves out other numbers.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The technique parameters.
+
+    Returns:
+        ``(points, left_over)``, or ``None`` without ``samples_per_point``
+        or with a ``t_run`` that is not a number (no script can carry it).
+
+    Raises:
+        ValueError: As :func:`validate_samples_per_point`.
+    """
+    plan = _sample_plan(technique, params)
+    if plan is None:
+        return None
+    count, sample_us = plan
+    t_run = params.get("t_run", _DEFAULTS[str(technique).lower()]["t_run"])
+    if not isinstance(t_run, (int, float)) or not math.isfinite(t_run):
+        return None
+    run_us = _si_literal_microseconds(_format_si(t_run))
+    return divmod(max(0, run_us // sample_us), count)
+
+
 def sample_interval(technique: str, params: Any) -> float:
     """Seconds between two samples the instrument takes in a timed loop.
 

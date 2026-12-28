@@ -300,6 +300,128 @@ def test_after_the_value_is_corrected_the_run_starts(window) -> None:
 
 
 # ---------------------------------------------------------------------------
+# A run whose last samples will not fill a point
+# ---------------------------------------------------------------------------
+
+
+def _answer(monkeypatch, button: str) -> list[str]:
+    """Answer every question box with *button*; return what was asked."""
+    asked: list[str] = []
+
+    def question(*args, **kwargs):
+        asked.append(" | ".join(args[1:3]))
+        return getattr(QtWidgets.QMessageBox.StandardButton, button)
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+    return asked
+
+
+def test_start_says_when_the_run_will_leave_samples_out(
+    window, monkeypatch
+) -> None:
+    _field(window).setText("50")
+    _widget(window, "t_run").setValue(2.05)
+    asked = _answer(monkeypatch, "No")
+
+    window._on_start_measurement()  # noqa: SLF001
+
+    assert asked == [
+        "Samples Will Be Left Out | t run 2.05 s does not divide into "
+        "t intervals of 0.1 s: about 25 sample(s) at the end will not fill a "
+        "point of 50 samples and will be left out. Each channel will store "
+        "20 point(s).\n\nStart anyway?"
+    ]
+    assert window._started == []  # noqa: SLF001
+    assert window.statusBar().currentMessage().startswith("Not started: t run")
+
+    asked = _answer(monkeypatch, "Yes")
+    window._on_start_measurement()  # noqa: SLF001
+
+    assert len(asked) == 1
+    (config,) = window._started  # noqa: SLF001
+    assert config.params["t_run"] == pytest.approx(2.05)
+
+
+def test_start_asks_nothing_when_every_sample_is_stored(
+    window, monkeypatch
+) -> None:
+    asked = _answer(monkeypatch, "No")
+    _field(window).setText("50")
+    window._on_start_measurement()  # noqa: SLF001 - 10 s at 0.1 s
+    _field(window).setText("")
+    _widget(window, "t_run").setValue(2.05)
+    window._on_start_measurement()  # noqa: SLF001 - nothing is averaged
+
+    assert asked == []
+    assert len(window._started) == 2  # noqa: SLF001
+
+
+def _run_through_the_window(window, monkeypatch, tmp_path, lines) -> list[str]:
+    """Run the form's setting over *lines*; return the questions asked."""
+    connection = _ScriptedConnection(lines)
+    window._connection = connection  # noqa: SLF001
+    engine = window._engine  # noqa: SLF001
+
+    def run_now(conn, config) -> None:
+        engine._connection = conn  # noqa: SLF001
+        engine._config = config  # noqa: SLF001
+        engine._run_measurement()  # noqa: SLF001
+
+    engine.start_measurement = run_now
+    asked = _answer(monkeypatch, "No")
+    window._on_start_measurement()  # noqa: SLF001
+    return asked
+
+
+def test_the_window_says_how_many_samples_were_left_out(
+    window, monkeypatch, tmp_path
+) -> None:
+    _field(window).setText("5")
+    lines = _stream()
+    del lines[-4:-2]  # thirteen samples: two points, three left over
+    note = "(3 sample(s) left out: they did not fill a point of 5 samples)"
+
+    asked = _run_through_the_window(window, monkeypatch, tmp_path, lines)
+
+    assert window.statusBar().currentMessage() == (
+        f"Measurement complete: 2 points across 1 channel(s) {note}"
+    )
+    # So does the question whether to export, and the plot tab's hover text.
+    (question,) = asked
+    assert f"Measurement complete (2 points) {note}." in question
+    tabs = window._plot_tabs  # noqa: SLF001
+    assert note in tabs.tabToolTip(tabs.count() - 1)
+
+
+def test_a_run_that_ends_in_an_error_says_it_too(
+    window, monkeypatch, tmp_path
+) -> None:
+    _field(window).setText("5")
+    lines = [*_stream()[:9], "!0004"]  # seven samples, then a device error
+
+    _run_through_the_window(window, monkeypatch, tmp_path, lines)
+
+    message = window.statusBar().currentMessage()
+    assert message.startswith("Error: Device error")
+    assert message.endswith(
+        "(2 sample(s) left out: they did not fill a point of 5 samples)"
+    )
+
+
+def test_a_full_run_reads_as_before(window, monkeypatch, tmp_path) -> None:
+    _field(window).setText("5")
+
+    (question,) = _run_through_the_window(
+        window, monkeypatch, tmp_path, _stream()
+    )
+
+    assert window.statusBar().currentMessage() == (
+        "Measurement complete: 3 points across 1 channel(s)"
+    )
+    assert "Measurement complete (3 points).\n" in question
+
+
+# ---------------------------------------------------------------------------
 # Start, end to end: the script, the plot and the files
 # ---------------------------------------------------------------------------
 

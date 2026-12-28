@@ -33,6 +33,7 @@ from src.data.exporters import (
     reading_metadata_cells,
     reading_metadata_columns,
     reading_metadata_header_lines,
+    samples_left_out_lines,
 )
 from src.data.models import DataPoint
 
@@ -73,6 +74,8 @@ class IncrementalCSVWriter:
         self._channels: list[int] = []
         self._electrode_config_mode: str = ""
         self._re_ce_channels: list[int] = []
+        self._samples_left_out: dict[int, int] = {}
+        self._left_out_written: dict[int, int] = {}
 
     def start(
         self,
@@ -84,6 +87,7 @@ class IncrementalCSVWriter:
         exact_dir: bool = False,
         electrode_config_mode: str = "",
         re_ce_channels: Optional[list[int]] = None,
+        samples_left_out: Optional[dict[int, int]] = None,
     ) -> str:
         """Initialise the writer and create output directory.
 
@@ -107,6 +111,10 @@ class IncrementalCSVWriter:
                 uses this so same-second repeats of one technique
                 cannot collide on the second-resolution timestamped
                 name and silently overwrite each other.
+            samples_left_out: The run's own
+                ``MeasurementResult.samples_left_out``, which the engine
+                keeps counting in while the run goes on. Each channel's
+                count is written into its header.
 
         Returns:
             Absolute path to the created output directory.
@@ -117,6 +125,10 @@ class IncrementalCSVWriter:
         self._channels = list(channels or [])
         self._electrode_config_mode = electrode_config_mode
         self._re_ce_channels = list(re_ce_channels or [])
+        self._samples_left_out = (
+            samples_left_out if samples_left_out is not None else {}
+        )
+        self._left_out_written = {}
         self._start_time = datetime.now()
 
         if exact_dir:
@@ -206,6 +218,7 @@ class IncrementalCSVWriter:
                         os.path.abspath(handle.name)
                     )
                     handle.close()
+                    self._correct_left_out_line(ch, handle.name)
                 except OSError:
                     logger.warning(
                         "Error closing file for channel %d", ch
@@ -290,6 +303,9 @@ class IncrementalCSVWriter:
             channel,
         ):
             handle.write(line)
+        for line in samples_left_out_lines(self._samples_left_out, channel):
+            handle.write(line)
+            self._left_out_written[channel] = self._samples_left_out[channel]
         for line in reading_metadata_header_lines(meta_columns):
             handle.write(line)
         handle.write("#\n")
@@ -299,6 +315,41 @@ class IncrementalCSVWriter:
             ["timestamp"] + columns + meta_columns
         )
         self._header_written.add(channel)
+
+    def _correct_left_out_line(self, channel: int, path: str) -> None:
+        """Bring the count in a closed channel file's header up to date.
+
+        The header is written with the channel's first batch, after its
+        first run. A later round of a continuous run can leave out more
+        samples. As in :meth:`_add_meta_columns` the new file is written
+        beside the old one and moved over it; if that fails the old file
+        stays and the failure is logged.
+        """
+        old = samples_left_out_lines(self._left_out_written, channel)
+        new = samples_left_out_lines(self._samples_left_out, channel)
+        if not old or old == new:
+            return
+        tmp_path = path + ".tmp"
+        try:
+            with open(path, newline="", encoding="utf-8") as src:
+                text = src.read()
+            with open(tmp_path, "w", newline="", encoding="utf-8") as dst:
+                dst.write(text.replace(old[0], new[0], 1))
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp_path, path)
+        except OSError:
+            logger.warning(
+                "Could not correct the number of samples left out in %s; "
+                "it is %d for channel %d",
+                path,
+                self._samples_left_out[channel],
+                channel,
+            )
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
     def _add_meta_columns(self, channel: int) -> None:
         """Add the range and status columns to a channel file started without.

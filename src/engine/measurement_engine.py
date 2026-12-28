@@ -44,6 +44,7 @@ from src.data.models import (
     visit_metadata,
 )
 from src.techniques.scripts import (
+    SAMPLES_PER_POINT_KEY,
     generate,
     sample_interval,
     validate_samples_per_point,
@@ -423,6 +424,12 @@ class MeasurementEngine(QThread):
             electrode_config_mode=getattr(
                 config, "electrode_config_mode", "external"
             ),
+            # 0 for every channel, so a file says "none" when none was.
+            samples_left_out=(
+                dict.fromkeys(channels, 0)
+                if SAMPLES_PER_POINT_KEY in params
+                else {}
+            ),
         )
 
         # -- Initialise auto-save writer if enabled -------------------------
@@ -446,6 +453,7 @@ class MeasurementEngine(QThread):
                     config, "electrode_config_mode", ""
                 ),
                 re_ce_channels=getattr(config, "re_ce_channels", None),
+                samples_left_out=self.result.samples_left_out,
             )
             logger.info("Auto-save enabled: %s", auto_dir)
             script_save_path = os.path.join(auto_dir, "_script.mscr")
@@ -891,17 +899,18 @@ class MeasurementEngine(QThread):
                 "Best-effort cell-off after error failed: %s", exc
             )
 
-    @staticmethod
     def _drop_unfinished_block(
-        samples: list[_Sample], block_size: int, channel: int
+        self, samples: list[_Sample], block_size: int, channel: int
     ) -> None:
-        """Drop the samples of a CA block that was not filled, and log it.
+        """Drop the samples of a CA block that was not filled, and count them.
 
         A CA run with ``samples_per_point`` stores a point only for a full
         block. What is left when a channel's run or a round ends (a run
         that was aborted or cut off), or when the run was halted and
         resumed, is never stored as a short block: its mean would cover
-        another stretch of time than every other point.
+        another stretch of time than every other point. The number goes into
+        ``result.samples_left_out``, from where the window, the saved files
+        and the agent's result take it.
 
         Args:
             samples: The buffer of waiting samples; emptied here.
@@ -917,6 +926,8 @@ class MeasurementEngine(QThread):
             len(samples),
             block_size,
         )
+        left_out = self.result.samples_left_out
+        left_out[channel] = left_out.get(channel, 0) + len(samples)
         samples.clear()
 
     def _flush_auto_save(self) -> None:

@@ -121,6 +121,7 @@ from src.gui.agent_dock import (
 )
 from src.gui.eis_plot_container import EISPlotContainer
 from src.gui.mcp_controls import McpServerControl
+from src.gui.parameter_form import left_over_notice
 from src.gui.plot_widget import LivePlotWidget
 from src.gui.sequence_panel import SequencePanel
 from src.gui.toggle_switch import ToggleSwitch
@@ -134,6 +135,13 @@ APP_VERSION = "1.0.0"
 
 # Hover text for the pristine "Live" scratch tab (consumed by the next run).
 _SCRATCH_TOOLTIP = "New plot — choose a technique and run"
+
+
+def _left_out_suffix(result: Optional[MeasurementResult]) -> str:
+    """Return " (n sample(s) left out ...)" for a message, or ``""``."""
+    note = getattr(result, "left_out_note", "")
+    return f" ({note})" if note else ""
+
 
 class _AgentFileDialogs:
     """Native save/open dialogs for the agent's preset/sequence tools.
@@ -483,6 +491,7 @@ class MainWindow(QMainWindow):
         start = getattr(result, "start_time", None)
         if start is not None:
             tip += f" · {start.strftime('%H:%M:%S')}"
+        tip += _left_out_suffix(result)
         self._plot_tabs.setTabToolTip(idx, tip)
 
     @pyqtSlot(int)
@@ -1042,7 +1051,7 @@ class MainWindow(QMainWindow):
         n_channels = len(result.measured_channels)
         self.statusBar().showMessage(
             f"Agent measurement complete: {n_points} points "
-            f"across {n_channels} channel(s)"
+            f"across {n_channels} channel(s){_left_out_suffix(result)}"
         )
         logger.info(
             "Agent measurement complete: %d points, %d channel(s).",
@@ -1479,6 +1488,23 @@ class MainWindow(QMainWindow):
             return
         mode = wiring_mode_for(re_ce_channels)
 
+        # Samples per point: say so now if the end of the run will not
+        # fill a point. The run is still allowed.
+        notice = left_over_notice(technique, params)
+        if notice and (
+            QMessageBox.question(
+                self,
+                "Samples Will Be Left Out",
+                f"{notice}\n\nStart anyway?",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
+            self.statusBar().showMessage(f"Not started: {notice}")
+            return
+
         # Build auto-save config purely from the GUI toggle — auto-save is
         # fully opt-in for every technique (no forced provenance saves).
         # Reset the active flag first so a stale True from a previous run
@@ -1751,7 +1777,7 @@ class MainWindow(QMainWindow):
         n_channels = len(result.measured_channels)
         self.statusBar().showMessage(
             f"Measurement complete: {n_points} points "
-            f"across {n_channels} channel(s)"
+            f"across {n_channels} channel(s){_left_out_suffix(result)}"
         )
         logger.info(
             "Measurement complete: %d points, %d channel(s).",
@@ -1799,7 +1825,8 @@ class MainWindow(QMainWindow):
                 self,
                 "Auto-Save Complete",
                 f"Data auto-saved during measurement.\n"
-                f"{n_points} points across {n_channels} channel(s).\n\n"
+                f"{n_points} points across {n_channels} channel(s)"
+                f"{_left_out_suffix(result)}.\n\n"
                 "Use File > Export for additional formats.",
             )
         else:
@@ -1833,7 +1860,10 @@ class MainWindow(QMainWindow):
         # as auto-saved.
         self._auto_save_active = False
         self._status_progress.setText("Error")
-        self.statusBar().showMessage(f"Error: {message}")
+        partial = getattr(sender or self._engine, "result", None)
+        self.statusBar().showMessage(
+            f"Error: {message}{_left_out_suffix(partial)}"
+        )
         logger.error("Measurement error: %s", message)
 
         # Enable export if we collected any data (e.g. abort mid-EIS)
@@ -1867,7 +1897,8 @@ class MainWindow(QMainWindow):
         reply = QMessageBox.question(
             self,
             "Export Results",
-            f"Measurement complete ({result.num_points} points).\n"
+            f"Measurement complete ({result.num_points} points)"
+            f"{_left_out_suffix(result)}.\n"
             "Export results to CSV and .pssession?",
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No,

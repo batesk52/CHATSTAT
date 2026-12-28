@@ -331,6 +331,38 @@ def test_run_starts_the_step_with_the_instruments_interval(
 # ---------------------------------------------------------------------------
 
 
+def test_run_names_the_step_that_will_leave_samples_out(
+    qapp, tmp_path, boxes, monkeypatch
+) -> None:
+    panel, engine = _panel(
+        tmp_path, _ca_step(50), _ca_step(50, t_run=2.05), _ca_step(t_run=2.05)
+    )
+    asked: list[str] = []
+    answer = [QtWidgets.QMessageBox.StandardButton.No]
+
+    def question(*args, **kwargs):
+        asked.append(args[2])
+        return answer[0]
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+
+    panel._on_run()  # noqa: SLF001
+
+    # Only step 2 averages and does not divide evenly. "No" starts nothing.
+    (text,) = asked
+    assert text.startswith("Step 2: t run 2.05 s does not divide into")
+    assert "about 25 sample(s)" in text and "Step 1" not in text
+    assert text.endswith("Start anyway?")
+    assert engine.started == [] and boxes == []
+
+    answer[0] = QtWidgets.QMessageBox.StandardButton.Yes
+    panel._on_run()  # noqa: SLF001
+
+    assert len(asked) == 2
+    assert len(engine.started) == 1
+    panel._on_stop()  # noqa: SLF001
+
+
 @pytest.mark.parametrize(
     ("text", "words"),
     [

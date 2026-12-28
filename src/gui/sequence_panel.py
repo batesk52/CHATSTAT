@@ -41,7 +41,7 @@ from PyQt6.QtWidgets import (
 from src.data.presets import PresetManager
 from src.data.sequence import Sequence, SequenceStep
 from src.engine.sequence_runner import SequenceRunner
-from src.gui.parameter_form import optional_param_problem
+from src.gui.parameter_form import left_over_notice, optional_param_problem
 from src.gui.sequence_step_widget import SequenceStepWidget
 
 logger = logging.getLogger(__name__)
@@ -284,6 +284,20 @@ class SequencePanel(QWidget):
                 return f"Step {index}: {problem}"
         return None
 
+    def left_over_notices(self) -> list[str]:
+        """Name the steps whose last samples will not fill a point.
+
+        Run says so before it starts; such a step is allowed. Call it when
+        :meth:`step_problem` has found nothing.
+        """
+        notices = []
+        for index, widget in enumerate(self._step_widgets(), start=1):
+            step = widget.step()
+            notice = left_over_notice(step.technique, step.params)
+            if notice:
+                notices.append(f"Step {index}: {notice}")
+        return notices
+
     def load_sequence(self, sequence: Sequence) -> None:
         """Replace the stack with a sequence's steps.
 
@@ -504,6 +518,19 @@ class SequencePanel(QWidget):
                 "Invalid Sequence",
                 f"Cannot start the sequence: {problem}",
             )
+            return
+        notices = self.left_over_notices()
+        if notices and (
+            QMessageBox.question(
+                self,
+                "Samples Will Be Left Out",
+                "\n\n".join([*notices, "Start anyway?"]),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            != QMessageBox.StandardButton.Yes
+        ):
             return
 
         connection = (

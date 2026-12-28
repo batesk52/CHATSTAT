@@ -379,6 +379,10 @@ class MeasurementResult:
         electrode_config_mode: Wiring mode in effect for the run
             (``"external"`` / ``"on_board"`` / ``"manual"``). Defaults
             to ``"external"`` to match ``TechniqueConfig``.
+        samples_left_out: For a CA run with ``samples_per_point``: per
+            channel, how many samples were measured but not stored because
+            they did not fill a point (0 when none). Empty for every other
+            run.
     """
 
     data_points: list[DataPoint] = field(default_factory=list)
@@ -389,6 +393,18 @@ class MeasurementResult:
     channels: list[int] = field(default_factory=list)
     re_ce_channels: list[int] = field(default_factory=list)
     electrode_config_mode: str = "external"
+    samples_left_out: dict[int, int] = field(default_factory=dict)
+
+    @property
+    def left_out_note(self) -> str:
+        """Return a sentence about samples left out, or ``""`` for none."""
+        total = sum(self.samples_left_out.values())
+        if not total:
+            return ""
+        return (
+            f"{total} sample(s) left out: they did not fill a point of "
+            f"{self.params.get(SAMPLES_PER_POINT_KEY)} samples"
+        )
 
     def add_point(self, point: DataPoint) -> None:
         """Append a data point to the result.
