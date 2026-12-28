@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 # File dialog filter for sequence files (sequencer feature).
 _SEQUENCE_FILE_FILTER = "MUX16 sequences (*.mux16seq)"
 _SEQUENCE_FILE_SUFFIX = ".mux16seq"
+# Run's question names this many steps, so that its buttons stay on the
+# screen however long the sequence is.
+_MAX_STEPS_NAMED = 3
 
 # Type alias: a zero-arg callable returning the current connection (or
 # None when disconnected).  Injected so the panel never owns the
@@ -537,6 +540,9 @@ class SequencePanel(QWidget):
             return
         notices = self.left_over_notices()
         if notices:
+            more = len(notices) - _MAX_STEPS_NAMED
+            if more > 0:
+                notices[_MAX_STEPS_NAMED:] = [f"... and {more} more step(s)."]
             reply = QMessageBox.question(
                 self,
                 "Samples Will Be Left Out",

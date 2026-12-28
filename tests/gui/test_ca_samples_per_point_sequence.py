@@ -364,6 +364,35 @@ def test_run_names_the_step_that_will_leave_samples_out(
 
 
 @pytest.mark.parametrize(
+    ("steps", "named", "more"),
+    [
+        (3, 3, None),
+        (4, 3, "... and 1 more step(s)."),
+        (16, 3, "... and 13 more step(s)."),
+    ],
+)
+def test_the_question_names_the_first_steps_only(
+    qapp, tmp_path, boxes, monkeypatch, steps, named, more
+) -> None:
+    panel, _ = _panel(tmp_path, *[_ca_step(50, t_run=2.05)] * steps)
+    asked: list[str] = []
+
+    def question(*args, **kwargs):
+        asked.append(args[2])
+        return QtWidgets.QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", question)
+    panel._on_run()  # noqa: SLF001
+
+    (text,) = asked
+    parts = text.split("\n\n")
+    assert [part.split(":")[0] for part in parts[:named]] == [
+        f"Step {n}" for n in range(1, named + 1)
+    ]
+    assert parts[named:] == ([more] if more else []) + ["Start anyway?"]
+
+
+@pytest.mark.parametrize(
     ("text", "words"),
     [
         ("1", "Samples per point must be a whole number of 2 or more"),
