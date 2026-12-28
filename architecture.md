@@ -388,6 +388,7 @@ On completion -> exporters write CSV / .pssession (CSV already on disk if auto-s
 
 ### Error Handling Strategy
 - Serial errors: caught in the engine thread, emitted as `measurement_error`, followed by an automatic disconnect
+- Auto-save after an error: when a run ends in a device error, a serial error or an unexpected one, the engine turns the cell off, writes the points read so far and closes the files (`_close_auto_save_after_error`), and only then emits `measurement_error`. A failure to save there is logged and does not replace the run's own error
 - Script errors: the device returns error codes, which are parsed and shown in the status bar
 - Multiplexer errors: channel numbers (1-16) are validated before script generation
 - Safety: `on_finished: cell_off` in every generated script protects the cell on abort

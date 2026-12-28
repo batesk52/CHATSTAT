@@ -334,11 +334,13 @@ class MeasurementEngine(QThread):
             self._run_measurement()
         except PicoConnectionError as exc:
             self._ensure_cell_off()
+            self._close_auto_save_after_error()
             msg = f"Serial communication error: {exc}"
             logger.error(msg)
             self.measurement_error.emit(msg)
         except Exception as exc:
             self._ensure_cell_off()
+            self._close_auto_save_after_error()
             msg = f"Unexpected error: {exc}"
             logger.error(msg, exc_info=True)
             self.measurement_error.emit(msg)
@@ -497,7 +499,7 @@ class MeasurementEngine(QThread):
                     save_to=script_save_path if round_num == 0 else None,
                 )
             except (PicoConnectionError, ValueError) as exc:
-                self._finish_writer()
+                self._close_auto_save_after_error()
                 self.measurement_error.emit(
                     f"Failed to send script: {exc}"
                 )
@@ -589,6 +591,7 @@ class MeasurementEngine(QThread):
                             avg_buffer, samples_per_point, current_channel
                         )
                     self._ensure_cell_off()
+                    self._close_auto_save_after_error()
                     self.measurement_error.emit(
                         f"Serial read error: {exc}"
                     )
@@ -630,6 +633,7 @@ class MeasurementEngine(QThread):
                             avg_buffer, samples_per_point, current_channel
                         )
                     self._ensure_cell_off()
+                    self._close_auto_save_after_error()
                     self.measurement_error.emit(error_msg)
                     return
 
@@ -954,6 +958,19 @@ class MeasurementEngine(QThread):
             logger.warning(
                 "Best-effort cell-off after error failed: %s", exc
             )
+
+    def _close_auto_save_after_error(self) -> None:
+        """Save the points read so far and close the auto-save files.
+
+        For a run that ends in an error, after the cell is off. Normally a
+        channel's points are written when its run ends. A failure here is
+        logged only: the run's own error is the one to report.
+        """
+        for step in (self._flush_auto_save, self._finish_writer):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - best effort
+                logger.warning("Auto-save after an error failed: %s", exc)
 
     def _drop_unfinished_block(
         self, samples: list[_Sample], block_size: int, channel: int
