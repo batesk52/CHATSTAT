@@ -47,7 +47,7 @@ from src.data.models import (
     ON_BOARD_RE_CE_CHANNEL,
 )
 from src.data.presets import PresetManager
-from src.techniques.scripts import supported_techniques
+from src.techniques.scripts import supported_techniques, technique_params
 
 logger = logging.getLogger(__name__)
 
@@ -542,7 +542,10 @@ class TechniquePanel(QGroupBox):
                 preset, a run that has started) and not a change to a few
                 fields. An optional field that ``params`` does not name is
                 then emptied: for such a parameter a missing key means
-                "not set". With False a field that ``params`` does not
+                "not set". The CA range selection goes back to its default
+                for the same reason: a preset without the key, such as one
+                saved before the field existed, stands for a run with
+                autoranging. With False a field that ``params`` does not
                 name keeps what it shows.
 
         Returns:
@@ -553,6 +556,9 @@ class TechniquePanel(QGroupBox):
             for name, widget in self._param_widgets.items():
                 if isinstance(widget, OptionalNumberEdit) and name not in params:
                     widget.set_value(None)
+            if "range_mode" in self._param_widgets:
+                defaults = technique_params(self.selected_technique())
+                params = {"range_mode": defaults["range_mode"], **params}
         for name, value in params.items():
             widget = self._param_widgets.get(name)
             if widget is None:

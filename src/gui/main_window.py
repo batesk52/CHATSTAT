@@ -2235,7 +2235,8 @@ class MainWindow(QMainWindow):
         self._tech_panel.set_technique(preset.technique)
         # A preset is a whole configuration: an optional field it does
         # not name (the CA measuring share, the CA samples per point) is
-        # emptied, not left as it was.
+        # emptied, not left as it was, and the CA range selection goes
+        # back to "auto".
         self._tech_panel.set_params(preset.params, complete=True)
 
         # Restore the preset's wiring into the table. A preset that names

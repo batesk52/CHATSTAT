@@ -280,7 +280,7 @@ the previous version's view.
 **Purpose:** Control panels
 **Key Classes:**
 - `ConnectionPanel(QGroupBox)` - COM port box, Refresh, Connect/Disconnect, status and firmware labels
-- `TechniquePanel(QGroupBox)` - preset row, technique list and the parameter form. `get_params()` leaves out an optional field that is empty; `param_problem()` gives the sentence for a wrong optional value, or None; `set_params(params, complete=True)`, used when a preset is loaded or an agent run is shown, also empties an optional field that `params` does not name, so the form never shows a value the configuration does not have
+- `TechniquePanel(QGroupBox)` - preset row, technique list and the parameter form. `get_params()` leaves out an optional field that is empty; `param_problem()` gives the sentence for a wrong optional value, or None; `set_params(params, complete=True)`, used when a preset is loaded or an agent run is shown, also empties an optional field that `params` does not name and puts the CA range selection back to `auto` when `params` has no `range_mode` (presets saved before the field existed, and the built-in one), so the form never shows a value the configuration does not have
 - `MeasurementControlPanel(QGroupBox)` - Start, Stop, Halt, Resume and the auto-save toggle
 - `ElectrodeConfigPanel(QGroupBox)` / `ElectrodeWiringPanel(QGroupBox)` - the Setup row (pick, save, delete a named setup; no mode choice) and the one wiring table: sixteen rows, each an Enable box and an RE/CE position (1-16), with Select All / Select None, RE/CE = own position, and All to: position. The run's label is derived from the table with `wiring_mode_for`
 
