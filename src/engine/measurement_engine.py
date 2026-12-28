@@ -30,7 +30,12 @@ from typing import Optional
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from src.comms.protocol import LoopMarker, PacketParser, ParsedPacket
+from src.comms.protocol import (
+    STATUS_TIMING_NOT_MET,
+    LoopMarker,
+    PacketParser,
+    ParsedPacket,
+)
 from src.comms.serial_connection import (
     MEASUREMENT_TIMEOUT,
     PicoConnection,
@@ -69,6 +74,10 @@ _EMPTY_LINE = ""
 # This is what stops the "save?" prompt from lagging minutes (or never
 # firing) when a clean '+' END_MEAS marker isn't received.
 _EMPTY_CONFIRM_TIMEOUT = 2.0  # seconds
+
+# CA: a longer wait than this between two lines is a computer or an
+# instrument that stood still, not a reader that needs this long for a line.
+_LONGEST_SLOW_LINE_S = 1.0
 
 # EIS/GEIS sweep one frequency per packet, and the device holds the serial
 # line silent for the entire duration of each point. That per-point time
@@ -542,6 +551,11 @@ class MeasurementEngine(QThread):
             run_t0: Optional[float] = None
             samples_counted = 0
             resumes_seen = self._resume_count
+            # CA: how far the reader was behind the instrument (seconds)
+            # when the run's first late sample came, if one has come.
+            reader_behind = 0.0
+            late_seen = False
+            last_arrival = 0.0
             consecutive_empty = 0
             # Per-read timeout while expecting data. For EIS/GEIS this is
             # scaled to the lowest swept frequency, because the device stays
@@ -640,28 +654,55 @@ class MeasurementEngine(QThread):
                         # (from 0) of this channel's run is at
                         # t0 + k * sample_dt, where t0 is the time the
                         # first one arrived.
-                        if self._resume_count != resumes_seen:
+                        arrived = elapsed
+                        late = bool(
+                            (result.current_status or 0)
+                            & STATUS_TIMING_NOT_MET
+                        )
+                        resumed = self._resume_count != resumes_seen
+                        if resumed and samples_per_point is not None:
+                            # Samples from both sides of a pause do not
+                            # go into one mean.
+                            self._drop_unfinished_block(
+                                avg_buffer, samples_per_point, current_channel
+                            )
+                        if run_t0 is None or resumed:
                             # Halt and Resume: the count of time starts
                             # again at this sample, so the pause shows,
                             # but never before the next sample's turn
                             # (the first sample may have arrived late).
-                            # With samples_per_point, samples from both
-                            # sides of a pause do not go into one mean.
                             resumes_seen = self._resume_count
-                            if samples_per_point is not None:
-                                self._drop_unfinished_block(
-                                    avg_buffer,
-                                    samples_per_point,
-                                    current_channel,
-                                )
-                            if run_t0 is not None:
-                                run_t0 = max(
-                                    elapsed,
+                            run_t0 = (
+                                arrived
+                                if run_t0 is None
+                                else max(
+                                    arrived,
                                     run_t0 + samples_counted * sample_dt,
                                 )
-                                samples_counted = 0
-                        if run_t0 is None:
-                            run_t0 = elapsed
+                            )
+                            samples_counted = 0
+                            reader_behind, late_seen = 0.0, False
+                        elif late:
+                            # "Timing not met": the instrument took this
+                            # sample after its turn, so the count starts
+                            # again here too, at the time it arrived. That
+                            # is too late by as much as the reader was
+                            # already behind while every sample was still
+                            # on time, so this is taken off.
+                            run_t0 = max(
+                                arrived - reader_behind,
+                                run_t0 + samples_counted * sample_dt,
+                            )
+                            samples_counted = 0
+                            late_seen = True
+                        elif not late_seen:
+                            waited = min(
+                                arrived - last_arrival, _LONGEST_SLOW_LINE_S
+                            )
+                            reader_behind = max(
+                                0.0, reader_behind + waited - sample_dt
+                            )
+                        last_arrival = arrived
                         elapsed = run_t0 + samples_counted * sample_dt
                         samples_counted += 1
                     if current_channel not in logged_first_packet:

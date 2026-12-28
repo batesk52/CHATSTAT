@@ -4,7 +4,9 @@ Lines of a fast read reach the computer in bursts. The time a line arrived
 is therefore not the time its sample was taken, and a charge integrated
 over arrival times is wrong. The engine counts instead: sample k (from 0)
 of a channel's run is at ``t0 + k * interval``, where t0 is the time the
-first sample arrived and the interval is the one in the script.
+first sample arrived and the interval is the one in the script. A sample
+the instrument flags "timing not met" was taken after its turn; the count
+starts again there, at the time it arrived.
 
 The engine is fed the lines an instrument would send, each at a time the
 test chooses. The expected times and charges are written out by hand.
@@ -61,8 +63,8 @@ def clock(monkeypatch) -> _Clock:
 _E = f"da{2**27 + 250000:07X}u"  # 0.25 V
 
 
-def _packet(picoamperes: int) -> str:
-    return f"P{_E};ba{2**27 + picoamperes:07X}p,10,202"
+def _packet(picoamperes: int, late: bool = False) -> str:
+    return f"P{_E};ba{2**27 + picoamperes:07X}p,1{int(late)},202"
 
 
 class _Connection:
@@ -355,6 +357,146 @@ def test_the_default_interval_is_counted_when_none_is_given(
     engine = _run(clock, _READ, params={"t_run": 0.5})
 
     assert _times(engine)[1] - _times(engine)[0] == pytest.approx(0.1)
+
+
+# ---------------------------------------------------------------------------
+# Samples the instrument took late ("timing not met")
+# ---------------------------------------------------------------------------
+
+
+def test_an_interval_the_instrument_cannot_keep(qapp, clock, tmp_path) -> None:
+    """2 ms are asked and the instrument needs 10 ms: every sample is late."""
+    entries = [(0, "e"), (0.031, _packet(_CURRENTS[0]))]
+    entries += [(0.01, _packet(pa, late=True)) for pa in _CURRENTS[1:]]
+    entries += [(0, "*"), (0, "+")]
+    engine = _run(
+        clock,
+        entries,
+        auto_save=AutoSaveConfig(enabled=True, output_dir=str(tmp_path / "a")),
+    )
+
+    times = [0.031, 0.041, 0.051, 0.061, 0.071]
+    assert _times(engine) == pytest.approx(times, abs=1e-12)
+    saved = [str(p) for p in (tmp_path / "a").rglob("ch03.csv")]
+    saved += CSVExporter().export_csv(engine.result, str(tmp_path / "b"))
+    assert len(saved) == 2
+    for path in saved:
+        _, rows = _rows(path)
+        assert [float(row[0]) for row in rows] == pytest.approx(times)
+    # Trapezoid by hand: the same means as in _CHARGE_UC, over 10 ms.
+    _, arrays = _session(engine.result, tmp_path / "ca.pssession")
+    assert arrays["Charge"] == pytest.approx(
+        [5 * charge for charge in _CHARGE_UC], abs=1e-15
+    )
+
+
+def test_the_count_goes_on_from_one_late_sample(qapp, clock) -> None:
+    """The third sample comes 0.5 s after its turn, the others on time."""
+    engine = _run(
+        clock,
+        [
+            (0, "e"),
+            (0.031, _packet(1)),
+            (0.002, _packet(2)),
+            (0.502, _packet(3, late=True)),
+            (0.0001, _packet(4)),
+            (0.0039, _packet(5)),
+            (0, "+"),
+        ],
+    )
+
+    assert _times(engine) == pytest.approx(
+        [0.031, 0.033, 0.535, 0.537, 0.539], abs=1e-12
+    )
+
+
+def test_a_late_sample_is_never_put_before_its_turn(qapp, clock) -> None:
+    """The first line was held up for 0.25 s; the late one was not."""
+    entries = [(0, "e"), (0.25, _packet(1)), (0, _packet(2))]
+    entries += [(0.001, _packet(3, late=True)), (0, _packet(4, late=True))]
+    engine = _run(clock, entries)
+
+    assert _times(engine) == pytest.approx(
+        [0.25, 0.252, 0.254, 0.256], abs=1e-12
+    )
+
+
+def test_a_reader_that_was_already_behind_is_not_taken_for_a_late_sample(
+    qapp, clock
+) -> None:
+    """Reading takes 10 ms a line, the instrument 2 ms a sample.
+
+    When the 51st sample comes late, the reader is 49 x 8 ms = 0.392 s
+    behind with samples that were all on time. Its line arrives 0.31 s
+    after the one before, so it was taken about 0.31 s after that one, and
+    not 0.7 s.
+    """
+    entries = [(0, "e"), (0.0, _packet(1)), *[(0.01, _packet(1))] * 49]
+    entries += [(0.31, _packet(1, late=True)), (0.01, _packet(1))]
+    times = _times(_run(clock, entries))
+
+    assert times[:50] == pytest.approx([0.002 * k for k in range(50)])
+    assert times[50:] == pytest.approx([0.098 + 0.31, 0.098 + 0.312])
+
+
+def test_a_computer_that_stood_still_does_not_hide_the_gap(
+    qapp, clock
+) -> None:
+    """No line is read for 10 s, then everything that waited, at once.
+
+    The full buffer has stopped the instrument meanwhile; it goes on when
+    the lines are read, with a late sample. That one arrives when it is
+    taken, 10.4 s into the run.
+    """
+    entries = [(0, "e"), (0.0, _packet(1)), *[(0.1, _packet(1))] * 4]
+    entries += [(10.0, _packet(1)), *[(0, _packet(1))] * 40]
+    entries += [(0, _packet(1, late=True)), (0.1, _packet(1))]
+    engine = _run(clock, entries, params={"t_run": 5.0, "t_interval": 0.1})
+
+    times = _times(engine)
+    assert times[:46] == pytest.approx([0.1 * k for k in range(46)])
+    assert times[46:] == pytest.approx([10.4, 10.5])
+
+
+def test_a_late_sample_right_after_a_pause(qapp, clock) -> None:
+    entries = [(0, "e"), *[(0.002, _packet(1))] * 3]
+    entries += [(0.001, _packet(1, late=True)), (0.003, _packet(1, late=True))]
+    engine = _run(clock, entries, halt_at=(4, 4.0))
+
+    assert _times(engine) == pytest.approx(
+        [0.002, 0.004, 0.006, 4.007, 4.010], abs=1e-12
+    )
+
+
+def test_a_late_sample_inside_a_block_moves_the_stored_time(
+    qapp, clock
+) -> None:
+    """Points of 5 samples; the 2nd sample of the 2nd point is 0.3 s late."""
+    on_time = (0.002, _packet(1))
+    entries = [(0, "e"), (0.0, _packet(1)), *[on_time] * 5]
+    entries += [(0.302, _packet(1, late=True)), *[on_time] * 8]
+    engine = _run(
+        clock,
+        entries,
+        params={"t_run": 0.03, "t_interval": 0.01, "samples_per_point": 5},
+    )
+
+    assert _times(engine) == pytest.approx([0.008, 0.318, 0.328], abs=1e-12)
+
+
+def test_blocks_of_samples_that_are_all_late(qapp, clock) -> None:
+    """0.1 s points of 50 samples; a sample takes 10.4 ms, not 2 ms."""
+    entries = [(0, "e"), (0.0, _packet(100_000))]
+    entries += [(0.0104, _packet(100_000, late=True))] * 249
+    engine = _run(
+        clock,
+        entries,
+        params={"t_run": 0.5, "t_interval": 0.1, "samples_per_point": 50},
+    )
+
+    assert _times(engine) == pytest.approx(
+        [0.0104 * (50 * n - 1) for n in range(1, 6)], abs=1e-9
+    )
 
 
 # ---------------------------------------------------------------------------
