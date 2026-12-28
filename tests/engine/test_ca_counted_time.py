@@ -362,7 +362,8 @@ def test_a_damaged_line_leaves_the_shared_time_of_the_others_alone(
     assert sizes == {damaged_channel: {4}, 4 - damaged_channel: {5}}
     # The interval is the one of the run, also beside the gap.
     curves = [c["XAxisDataArray"] for c in measurement["Curves"]]
-    assert [a["IntervalTime"] for a in (shared, *curves)] == [0.002] * 3
+    intervals = [a["IntervalTime"] for a in (shared, *curves)]
+    assert intervals == pytest.approx([0.002] * 3)
 
 
 def test_every_channel_counts_from_its_own_first_sample(qapp, clock) -> None:
@@ -392,6 +393,59 @@ def test_every_round_of_a_continuous_run_counts_from_its_first_sample(
 
     # The engine waits 0.5 s between rounds: 0.05 + 0.5 + 0.05 s.
     assert _times(engine) == pytest.approx([0.05, 0.052, 0.6, 0.602], abs=1e-12)
+
+
+def test_a_round_never_starts_before_the_end_of_the_one_before(
+    qapp, clock
+) -> None:
+    """The first line of round 1 was held up for 2 s; round 2's was not."""
+    first = [(0, "e"), (2.0, _packet(1)), (0, _packet(2)), (0, _packet(3))]
+    second = [(0, "e"), (0.05, _packet(4)), (0, _packet(5))]
+    entries = [*first, (0, "*"), (0, "+"), *second, (0, "*"), (100.0, "+")]
+    engine = _run(
+        clock,
+        entries,
+        params={"t_run": 60.0, "t_interval": 0.5},
+        continuous=True,
+    )
+
+    # Round 2 arrives at 2.0 + 0.5 + 0.05 s, before round 1's last sample.
+    assert _times(engine) == pytest.approx(
+        [2.0, 2.5, 3.0, 3.5, 4.0], abs=1e-12
+    )
+
+
+def test_a_write_that_fails_does_not_double_the_rows(
+    qapp, clock, tmp_path, monkeypatch
+) -> None:
+    """The disk reports an error once, after the rows are in the file."""
+    from src.data import incremental_writer
+
+    real, calls = os.fsync, []
+
+    def fsync(handle):
+        calls.append(handle)
+        if len(calls) == 1:
+            raise OSError(5, "Input/output error")
+        return real(handle)
+
+    monkeypatch.setattr(incremental_writer.os, "fsync", fsync)
+    errors = []
+    engine = MeasurementEngine()
+    engine.measurement_error.connect(errors.append)
+    engine._connection = _Connection(engine, clock, _READ)  # noqa: SLF001
+    engine._config = TechniqueConfig(  # noqa: SLF001
+        technique="ca",
+        params={"e_dc": 0.25, "t_run": 0.01, "t_interval": 0.002},
+        channels=[3],
+        auto_save=AutoSaveConfig(enabled=True, output_dir=str(tmp_path)),
+    )
+    engine.run()
+
+    assert len(errors) == 1 and "Input/output error" in errors[0]
+    (path,) = tmp_path.rglob("ch03.csv")
+    _, rows = _rows(path)
+    assert [float(row[0]) for row in rows] == pytest.approx(_TIMES)
 
 
 def test_the_interval_that_the_script_carries_is_counted(qapp, clock) -> None:
@@ -458,6 +512,27 @@ def test_the_count_goes_on_from_one_late_sample(qapp, clock) -> None:
     assert _times(engine) == pytest.approx(
         [0.031, 0.033, 0.535, 0.537, 0.539], abs=1e-12
     )
+
+
+def test_a_reader_that_has_caught_up_keeps_nothing_back(qapp, clock) -> None:
+    """The reader is 0.6 s behind at the first late sample, then catches up.
+
+    A second late sample, 2 s after its turn, comes when the reader is no
+    longer behind: all of the 2 s must be in its time.
+    """
+    dt = 0.002
+    lines = [(0.031, _packet(1)), (0.6 + dt, _packet(2))]
+    lines += [(0, _packet(3, late=True))]
+    lines += [(0, _packet(4))] * 299  # one burst: 299 x 2 ms caught up
+    lines += [(0.004, _packet(5))] * 2
+    lines += [(2.0 + dt, _packet(6, late=True)), (dt, _packet(7))]
+    engine = _run(clock, [(0, "e"), *lines, (0, "+")])
+
+    times = _times(engine)
+    arrived = 0.031 + 0.6 + dt + 2 * 0.004 + 2.0 + dt
+    assert times[-2] == pytest.approx(arrived, abs=0.007)
+    assert times[-1] - times[-2] == pytest.approx(dt)
+    assert all(b > a for a, b in zip(times, times[1:]))
 
 
 def test_a_late_sample_is_never_put_before_its_turn(qapp, clock) -> None:

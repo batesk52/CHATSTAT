@@ -319,6 +319,8 @@ class MainWindow(QMainWindow):
         # to save them; auto-saved steps are already on disk and are not
         # retained (no unbounded growth on long auto-saved runs).
         self._sequence_results: list[MeasurementResult] = []
+        # Numbers (from 1) of the steps that had late or left-out samples.
+        self._sequence_steps_noted: list[int] = []
         # Auto-save dir of the step currently finishing (set by the
         # engine's auto_save_completed, cleared at each step start) —
         # how the finished handler knows a step already saved itself.
@@ -1598,6 +1600,7 @@ class MainWindow(QMainWindow):
         # Start collecting the results of steps that don't auto-save, for
         # the end-of-run save prompt.
         self._sequence_results = []
+        self._sequence_steps_noted = []
         self._meas_panel.set_disabled()
         self._status_progress.setText("Sequence running")
 
@@ -1628,6 +1631,18 @@ class MainWindow(QMainWindow):
                 tooltip=_SCRATCH_TOOLTIP,
             )
         self._offer_sequence_save()
+        # A step's own message was replaced when the next step ended.
+        note = self._sequence_samples_note()
+        if note:
+            shown = self.statusBar().currentMessage()
+            self.statusBar().showMessage(f"{shown} {note}".strip())
+
+    def _sequence_samples_note(self) -> str:
+        """Name the steps that had late or left-out samples, or ``""``."""
+        if not self._sequence_steps_noted:
+            return ""
+        steps = ", ".join(str(n) for n in self._sequence_steps_noted)
+        return f"[Samples late or left out in step {steps}.]"
 
     def _offer_sequence_save(self) -> None:
         """Prompt to save retained (non-auto-saved) sequence step data."""
@@ -1637,11 +1652,12 @@ class MainWindow(QMainWindow):
             return
 
         n = len(results)
+        note = self._sequence_samples_note()
         reply = QMessageBox.question(
             self,
             "Save Sequence Data",
             f"The sequence ended with {n} completed step(s) that were "
-            "not auto-saved. Save them now?",
+            "not auto-saved. Save them now?" + (f"\n\n{note}" if note else ""),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -1802,6 +1818,8 @@ class MainWindow(QMainWindow):
         # single-run Start control — the SequenceRunner drives the next
         # step and the sequence_stopped signal restores the controls.
         if self._sequence_active:
+            if _samples_suffix(result):
+                self._sequence_steps_noted.append(self._seq_plot_n)
             # Per-step export prompts stay suppressed mid-queue. A step
             # that auto-saved (its CSVs + _script.mscr are already on
             # disk) gets its .pssession written into the same folder now

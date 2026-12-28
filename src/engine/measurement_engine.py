@@ -489,6 +489,8 @@ class MeasurementEngine(QThread):
         # other technique keeps the time a line arrived.
         counts_time = technique == "ca"
         sample_dt = sample_interval(technique, params) if counts_time else 0.0
+        # CA: the time of each channel's last sample, on the clock that runs.
+        last_counted: dict[int, float] = {}
         round_num = 0
 
         while not self._abort_requested:
@@ -556,10 +558,11 @@ class MeasurementEngine(QThread):
             run_t0: Optional[float] = None
             samples_counted = 0
             resumes_seen = self._resume_count
-            # CA: how far the reader was behind the instrument (seconds)
-            # when the run's first late sample came, if one has come.
+            # CA: how far the reader is behind the instrument (seconds),
+            # and its largest possible value from the run's first late
+            # sample on (None before that).
             reader_behind = 0.0
-            late_seen = False
+            most_behind: Optional[float] = None
             last_arrival = 0.0
             consecutive_empty = 0
             # Per-read timeout while expecting data. For EIS/GEIS this is
@@ -678,40 +681,52 @@ class MeasurementEngine(QThread):
                             # again at this sample, so the pause shows,
                             # but never before the next sample's turn
                             # (the first sample may have arrived late).
+                            # The same holds for a channel's next round.
                             resumes_seen = self._resume_count
-                            run_t0 = (
-                                arrived
-                                if run_t0 is None
-                                else max(
+                            run_t0 = arrived
+                            if current_channel in last_counted:
+                                run_t0 = max(
                                     arrived,
-                                    run_t0 + samples_counted * sample_dt,
+                                    last_counted[current_channel] + sample_dt,
                                 )
-                            )
                             samples_counted = 0
-                            reader_behind, late_seen = 0.0, False
-                        elif late:
-                            # "Timing not met": the instrument took this
-                            # sample after its turn, so the count starts
-                            # again here too, at the time it arrived. That
-                            # is too late by as much as the reader was
-                            # already behind while every sample was still
-                            # on time, so this is taken off.
-                            run_t0 = max(
-                                arrived - reader_behind,
-                                run_t0 + samples_counted * sample_dt,
-                            )
-                            samples_counted = 0
-                            late_seen = True
-                        elif not late_seen:
+                            reader_behind, most_behind = 0.0, None
+                        else:
                             waited = min(
                                 arrived - last_arrival, _LONGEST_SLOW_LINE_S
                             )
-                            reader_behind = max(
+                            behind = max(
                                 0.0, reader_behind + waited - sample_dt
                             )
+                            if late:
+                                # "Timing not met": the instrument took
+                                # this sample after its turn, so the count
+                                # starts again here too, at the time it
+                                # arrived. That is too late by as much as
+                                # the reader was already behind, so this
+                                # is taken off.
+                                if most_behind is None:
+                                    most_behind = reader_behind
+                                run_t0 = max(
+                                    arrived - reader_behind,
+                                    run_t0 + samples_counted * sample_dt,
+                                )
+                                samples_counted = 0
+                                # A long wait before a late sample can be
+                                # the instrument's, a short one shows that
+                                # the reader catches up.
+                                reader_behind = min(reader_behind, behind)
+                            elif most_behind is None:
+                                reader_behind = behind
+                            else:
+                                # From the first late sample on the
+                                # reader's delay is no longer known, only
+                                # that it can shrink: never more than then.
+                                reader_behind = min(behind, most_behind)
                         last_arrival = arrived
                         elapsed = run_t0 + samples_counted * sample_dt
                         samples_counted += 1
+                        last_counted[current_channel] = elapsed
                         if late:
                             counts = self.result.samples_late
                             counts[current_channel] = (
@@ -859,6 +874,7 @@ class MeasurementEngine(QThread):
                             ]
                             if not continuous:
                                 channel_start_time = time.monotonic()
+                                last_counted.clear()
                             self.channel_changed.emit(
                                 current_channel
                             )
@@ -1013,8 +1029,10 @@ class MeasurementEngine(QThread):
             self._last_flush_index :
         ]
         if new_points:
-            count = self._writer.flush_points(new_points)
+            # Moved on first: rows of a write that failed half-way must not
+            # be written again when the run's files are closed.
             self._last_flush_index = len(self.result.data_points)
+            count = self._writer.flush_points(new_points)
             logger.debug(
                 "Auto-saved %d points at loop boundary.", count
             )
