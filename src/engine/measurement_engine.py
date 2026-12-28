@@ -470,9 +470,11 @@ class MeasurementEngine(QThread):
         # key is absent: every sample is then stored as it comes, and none
         # of the averaging below runs. generate() has checked the value.
         samples_per_point = validate_samples_per_point(technique, params)
-        sample_dt = (
-            sample_interval(technique, params) if samples_per_point else 0.0
-        )
+        # CA only: the interval the script gives the instrument. Sample
+        # times are counted in it (see the packet branch below). Every
+        # other technique keeps the time a line arrived.
+        counts_time = technique == "ca"
+        sample_dt = sample_interval(technique, params) if counts_time else 0.0
         round_num = 0
 
         while not self._abort_requested:
@@ -534,11 +536,11 @@ class MeasurementEngine(QThread):
             # Also holds the samples of a CA block (samples_per_point); a
             # new round starts with an empty one.
             avg_buffer: list[_Sample] = []
-            # CA with samples_per_point: the time the first sample of the
-            # channel's run arrived, and how many points of that run are
-            # stored. Both start again with every channel and every round.
-            block_t0: Optional[float] = None
-            blocks_stored = 0
+            # CA: the time the first sample of the channel's run arrived,
+            # and how many samples of that run have come. Both start
+            # again with every channel and every round.
+            run_t0: Optional[float] = None
+            samples_counted = 0
             resumes_seen = self._resume_count
             consecutive_empty = 0
             # Per-read timeout while expecting data. For EIS/GEIS this is
@@ -630,6 +632,38 @@ class MeasurementEngine(QThread):
                         elapsed = time.monotonic() - measurement_start_time
                     else:
                         elapsed = time.monotonic() - channel_start_time
+                    if counts_time:
+                        # CA: the time of a sample is counted, not taken
+                        # from the arrival of its line. Lines come in
+                        # bursts at fast rates, so arrival times give a
+                        # wrong time axis and a wrong charge. Sample k
+                        # (from 0) of this channel's run is at
+                        # t0 + k * sample_dt, where t0 is the time the
+                        # first one arrived.
+                        if self._resume_count != resumes_seen:
+                            # Halt and Resume: the count of time starts
+                            # again at this sample, so the pause shows,
+                            # but never before the next sample's turn
+                            # (the first sample may have arrived late).
+                            # With samples_per_point, samples from both
+                            # sides of a pause do not go into one mean.
+                            resumes_seen = self._resume_count
+                            if samples_per_point is not None:
+                                self._drop_unfinished_block(
+                                    avg_buffer,
+                                    samples_per_point,
+                                    current_channel,
+                                )
+                            if run_t0 is not None:
+                                run_t0 = max(
+                                    elapsed,
+                                    run_t0 + samples_counted * sample_dt,
+                                )
+                                samples_counted = 0
+                        if run_t0 is None:
+                            run_t0 = elapsed
+                        elapsed = run_t0 + samples_counted * sample_dt
+                        samples_counted += 1
                     if current_channel not in logged_first_packet:
                         logged_first_packet.add(current_channel)
                         logger.debug(
@@ -670,28 +704,9 @@ class MeasurementEngine(QThread):
                         )
                     elif samples_per_point is not None:
                         # CA with samples_per_point: one stored point
-                        # for every N samples. Its time is counted, not
-                        # taken from the arrival of the lines, which come
-                        # in bursts at these rates: the time the first
-                        # sample of this channel's run arrived (where a
-                        # run without the setting has its first point),
-                        # plus the sample intervals up to the block's
-                        # last sample. Stored points are so exactly
-                        # t_interval apart.
-                        if self._resume_count != resumes_seen:
-                            # Halt and Resume: the samples from before
-                            # the pause do not go into one mean with
-                            # this one, and the count of time starts
-                            # again here, so the pause shows in the
-                            # stored times as it does in a plain run.
-                            resumes_seen = self._resume_count
-                            self._drop_unfinished_block(
-                                avg_buffer, samples_per_point, current_channel
-                            )
-                            block_t0 = None
-                            blocks_stored = 0
-                        if block_t0 is None:
-                            block_t0 = elapsed
+                        # for every N samples, at the counted time of the
+                        # block's last sample. Stored points are so
+                        # exactly t_interval apart.
                         avg_buffer.append(
                             (
                                 elapsed,
@@ -702,14 +717,8 @@ class MeasurementEngine(QThread):
                             )
                         )
                         if len(avg_buffer) >= samples_per_point:
-                            blocks_stored += 1
-                            last_sample = (
-                                blocks_stored * samples_per_point - 1
-                            )
                             data_point = _averaged_point(
-                                avg_buffer,
-                                current_channel,
-                                block_t0 + last_sample * sample_dt,
+                                avg_buffer, current_channel, elapsed
                             )
                             self.result.add_point(data_point)
                             self.data_point_ready.emit(data_point)
@@ -746,17 +755,17 @@ class MeasurementEngine(QThread):
                         pass  # compact loop marker, ignore
 
                     elif result == LoopMarker.END_LOOP:
+                        # CA: the channel's run is over; the next channel
+                        # counts from its own first sample.
+                        run_t0 = None
+                        samples_counted = 0
                         if samples_per_point is not None:
-                            # CA with samples_per_point: the channel's
-                            # run is over. Samples that do not fill a
-                            # block are dropped, never stored as a short
-                            # one, and the next channel counts from its
-                            # own first sample.
+                            # CA with samples_per_point: samples that do
+                            # not fill a block are dropped, never stored
+                            # as a short one.
                             self._drop_unfinished_block(
                                 avg_buffer, samples_per_point, current_channel
                             )
-                            block_t0 = None
-                            blocks_stored = 0
                         elif avg_buffer:
                             # Flush per-visit averaging buffer (ca_alt_mux
                             # with samples_per_visit > 1). One averaged

@@ -1,0 +1,372 @@
+"""The time of a CA point is counted, and the saved charge follows it.
+
+Lines of a fast read reach the computer in bursts. The time a line arrived
+is therefore not the time its sample was taken, and a charge integrated
+over arrival times is wrong. The engine counts instead: sample k (from 0)
+of a channel's run is at ``t0 + k * interval``, where t0 is the time the
+first sample arrived and the interval is the one in the script.
+
+The engine is fed the lines an instrument would send, each at a time the
+test chooses. The expected times and charges are written out by hand.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+PyQt6 = pytest.importorskip("PyQt6")
+
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+
+from src.data.exporters import CSVExporter, PsSessionExporter  # noqa: E402
+from src.data.models import AutoSaveConfig, TechniqueConfig  # noqa: E402
+from src.engine import measurement_engine  # noqa: E402
+from src.engine.measurement_engine import MeasurementEngine  # noqa: E402
+from src.gui.plot_widget import LivePlotWidget  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    app = QApplication.instance() or QApplication(sys.argv)
+    yield app
+
+
+class _Clock:
+    """Stands in for the engine's clock; the connection moves it."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch) -> _Clock:
+    fake = _Clock()
+    monkeypatch.setattr(measurement_engine, "time", fake)
+    return fake
+
+
+_E = f"da{2**27 + 250000:07X}u"  # 0.25 V
+
+
+def _packet(picoamperes: int) -> str:
+    return f"P{_E};ba{2**27 + picoamperes:07X}p,10,202"
+
+
+class _Connection:
+    """Replays ``(gap, line)`` entries; the gap is the wait before a line.
+
+    ``halt_at`` is ``(entry number, seconds)``: Halt before that entry and
+    Resume so many seconds later. ``abort_at`` is the entry at which the
+    person presses Abort.
+    """
+
+    is_connected = True
+    firmware_version = "espico1601"
+    serial_number = "TESTUNIT"
+
+    def __init__(self, engine, clock, entries, halt_at=None, abort_at=None):
+        self._engine = engine
+        self._clock = clock
+        self._entries = list(entries)
+        self._halt_at = halt_at
+        self._abort_at = abort_at
+        self._index = 0
+
+    def send_script(self, lines, save_to=None) -> None:
+        pass
+
+    def read_response(self, timeout=None) -> str:
+        if self._index == self._abort_at:
+            self._engine.abort()
+            return ""
+        if self._halt_at is not None and self._index == self._halt_at[0]:
+            self._engine.halt()
+            self._clock.sleep(self._halt_at[1])
+            self._engine.resume()
+            self._halt_at = None
+        if self._index >= len(self._entries):
+            return ""
+        gap, line = self._entries[self._index]
+        self._index += 1
+        self._clock.sleep(gap)
+        return line
+
+    def abort(self) -> None:
+        pass
+
+    def halt(self) -> None:
+        pass
+
+    def resume(self) -> None:
+        pass
+
+
+def _run(clock, entries, channels=(3,), technique="ca", params=None, **kwargs):
+    """Run the engine over *entries* without its thread; return the engine."""
+    config_args = {
+        name: kwargs.pop(name)
+        for name in ("auto_save", "continuous")
+        if name in kwargs
+    }
+    engine = MeasurementEngine()
+    engine._connection = _Connection(engine, clock, entries, **kwargs)  # noqa: SLF001
+    engine._config = TechniqueConfig(  # noqa: SLF001
+        technique=technique,
+        params=(
+            {"e_dc": 0.25, "t_run": 0.01, "t_interval": 0.002, "cr": "2u"}
+            if params is None
+            else params
+        ),
+        channels=list(channels),
+        **config_args,
+    )
+    engine._run_measurement()  # noqa: SLF001
+    return engine
+
+
+def _times(engine, channel=3) -> list[float]:
+    return engine.result.channel_data(channel).timestamps()
+
+
+# Five samples of 2 ms: 400, 100, 300, 200 and 500 nA. The first arrives
+# alone, the next three together 0.3 s later, the last one after that.
+_CURRENTS = [400_000, 100_000, 300_000, 200_000, 500_000]
+_GAPS = [0.031, 0.3, 0.00005, 0.00005, 0.001]
+_READ = [
+    (0, "e"),
+    (0, "M0007"),
+    *[(gap, _packet(pa)) for gap, pa in zip(_GAPS, _CURRENTS)],
+    (0, "*"),
+    (0, "+"),
+]
+_TIMES = [0.031, 0.033, 0.035, 0.037, 0.039]
+# Trapezoid by hand, in nA x 2 ms: 250, 200, 250 and 350 give 0.5, 0.9,
+# 1.4 and 2.1 nC. Over the arrival times the first step alone would be
+# 250 nA x 0.3 s = 75 nC.
+_CHARGE_UC = [0.0, 0.0005, 0.0009, 0.0014, 0.0021]
+
+
+def _session(result, path) -> tuple[dict, dict]:
+    """Export and read back; return ``(curve, arrays by type)``."""
+    PsSessionExporter().export_pssession(result, str(path))
+    text = path.read_bytes().decode("utf-16").replace("\ufeff", "")
+    (measurement,) = json.loads(text)["Measurements"]
+    (curve,) = measurement["Curves"]
+    arrays = {
+        a["Type"].rsplit("DataArray", 1)[1]: [v["V"] for v in a["DataValues"]]
+        for a in measurement["DataSet"]["Values"]
+    }
+    return curve, arrays
+
+
+def _rows(path) -> tuple[list[str], list[list[str]]]:
+    with open(path, newline="", encoding="utf-8") as handle:
+        rows = [r for r in csv.reader(handle) if not r[0].startswith("#")]
+    return rows[0], rows[1:]
+
+
+# ---------------------------------------------------------------------------
+# One plain read: result, live plot, session file, both CSV files
+# ---------------------------------------------------------------------------
+
+
+def test_points_are_one_interval_apart_however_they_arrive(qapp, clock) -> None:
+    engine = _run(clock, _READ)
+
+    assert _times(engine) == pytest.approx(_TIMES, abs=1e-12)
+    # The currents are the ones that were sent, in order.
+    assert [
+        round(p.variables["current"] * 1e12) for p in engine.result.data_points
+    ] == _CURRENTS
+
+
+def test_the_session_file_has_the_counted_times_and_their_charge(
+    qapp, clock, tmp_path
+) -> None:
+    engine = _run(clock, _READ)
+
+    curve, arrays = _session(engine.result, tmp_path / "ca.pssession")
+
+    x = [v["V"] for v in curve["XAxisDataArray"]["DataValues"]]
+    assert x == pytest.approx([0.0, 0.002, 0.004, 0.006, 0.008], abs=1e-12)
+    assert arrays["Time"] == pytest.approx(x, abs=1e-12)
+    assert curve["XAxisDataArray"]["IntervalTime"] == pytest.approx(0.002)
+    assert arrays["Charge"] == pytest.approx(_CHARGE_UC, abs=1e-15)
+    y = [v["V"] for v in curve["YAxisDataArray"]["DataValues"]]
+    assert y == [
+        p.variables["current"] * 1e6 for p in engine.result.data_points
+    ]
+
+
+def test_both_csv_files_have_the_counted_times(qapp, clock, tmp_path) -> None:
+    saved: list[str] = []
+    engine = _run(
+        clock,
+        _READ,
+        auto_save=AutoSaveConfig(enabled=True, output_dir=str(tmp_path / "a")),
+    )
+    saved = [str(p) for p in (tmp_path / "a").rglob("ch03.csv")]
+    saved += CSVExporter().export_csv(engine.result, str(tmp_path / "b"))
+
+    assert len(saved) == 2
+    for path in saved:
+        header, rows = _rows(path)
+        assert header[0] == "timestamp"
+        assert [float(row[0]) for row in rows] == pytest.approx(
+            _TIMES, abs=1e-12
+        )
+        current = header.index("current")
+        assert [round(float(row[current]) * 1e12) for row in rows] == _CURRENTS
+
+
+def test_the_live_plot_is_sent_the_same_times(qapp, clock) -> None:
+    engine = MeasurementEngine()
+    engine._connection = _Connection(engine, clock, _READ)  # noqa: SLF001
+    engine._config = TechniqueConfig(  # noqa: SLF001
+        technique="ca", params={"t_run": 0.01, "t_interval": 0.002}, channels=[3]
+    )
+    plot = LivePlotWidget()
+    plot.set_technique("ca")
+    sent: list = []
+    engine.data_point_ready.connect(sent.append)
+
+    engine._run_measurement()  # noqa: SLF001
+
+    assert sent == engine.result.data_points
+    assert [plot._extract_x(p) for p in sent] == pytest.approx(  # noqa: SLF001
+        _TIMES, abs=1e-12
+    )
+    plot.deleteLater()
+
+
+# ---------------------------------------------------------------------------
+# Reads that do not go straight through
+# ---------------------------------------------------------------------------
+
+
+def test_a_stopped_read_keeps_counted_times(qapp, clock, tmp_path) -> None:
+    engine = _run(clock, _READ, abort_at=5)  # three samples were read
+
+    assert _times(engine) == pytest.approx(_TIMES[:3], abs=1e-12)
+    _, arrays = _session(engine.result, tmp_path / "ca.pssession")
+    assert arrays["Charge"] == pytest.approx(_CHARGE_UC[:3], abs=1e-15)
+
+
+def test_a_pause_shows_and_the_count_starts_again_after_it(
+    qapp, clock
+) -> None:
+    entries = list(_READ)
+    entries[5] = (0.001, entries[5][1])
+    engine = _run(clock, entries, halt_at=(5, 4.0))
+
+    # Three samples before the pause. The fourth arrived 0.00005 + 4 +
+    # 0.001 s after the third line, which came 0.33105 s into the run.
+    resumed = 0.031 + 0.3 + 0.00005 + 4.0 + 0.001
+    assert _times(engine) == pytest.approx(
+        [*_TIMES[:3], resumed, resumed + 0.002], abs=1e-12
+    )
+
+
+def test_time_never_runs_backwards_after_a_short_pause(qapp, clock) -> None:
+    """The first sample came 0.25 s late, the pause lasted 0.05 s."""
+    entries = [(0, "e"), (0.25, _packet(100_000))]
+    entries += [(0, _packet(100_000))] * 100
+    entries += [(0.001, _packet(100_000))] * 3
+    engine = _run(clock, entries, halt_at=(102, 0.05))
+
+    times = _times(engine)
+    steps = [later - earlier for earlier, later in zip(times, times[1:])]
+    assert len(times) == 104
+    assert steps == pytest.approx([0.002] * 103, abs=1e-12)
+
+
+def test_a_point_without_a_current_keeps_its_place_in_time(
+    qapp, clock, tmp_path
+) -> None:
+    """A damaged line: the current of the second sample is missing."""
+    entries = list(_READ)
+    entries[3] = (entries[3][0], f"P{_E};ba80")
+    engine = _run(clock, entries)
+
+    assert _times(engine) == pytest.approx(_TIMES, abs=1e-12)
+    (path,) = CSVExporter().export_csv(engine.result, str(tmp_path))
+    header, rows = _rows(path)
+    assert [row[header.index("current")] == "" for row in rows] == [
+        False, True, False, False, False,
+    ]
+    # In the session file every current keeps its own time. By hand: 350 nA
+    # over 4 ms, then 250 and 350 nA over 2 ms: 1.4, 1.9 and 2.6 nC.
+    curve, arrays = _session(engine.result, tmp_path / "ca.pssession")
+    x = [v["V"] for v in curve["XAxisDataArray"]["DataValues"]]
+    assert x == pytest.approx([0.0, 0.004, 0.006, 0.008], abs=1e-12)
+    assert arrays["Time"] == pytest.approx(x, abs=1e-12)
+    assert len(curve["YAxisDataArray"]["DataValues"]) == 4
+    assert len(arrays["Potentials"]) == len(arrays["Currents"]) == 4
+    assert arrays["Charge"] == pytest.approx(
+        [0.0, 0.0014, 0.0019, 0.0026], abs=1e-15
+    )
+
+
+def test_every_channel_counts_from_its_own_first_sample(qapp, clock) -> None:
+    first = [(0.05, _packet(1)), (0.2, _packet(2)), (0, _packet(3))]
+    second = [(0.07, _packet(4)), (0, _packet(5)), (0.1, _packet(6))]
+    entries = [(0, "e"), (0, "M0007"), *first, (0.01, "*")]
+    entries += [(0, "M0007"), *second, (0, "*"), (0, "+")]
+
+    engine = _run(clock, entries, channels=(1, 3))
+
+    assert _times(engine, 1) == pytest.approx([0.05, 0.052, 0.054], abs=1e-12)
+    assert _times(engine, 3) == pytest.approx([0.07, 0.072, 0.074], abs=1e-12)
+
+
+def test_every_round_of_a_continuous_run_counts_from_its_first_sample(
+    qapp, clock
+) -> None:
+    round_ = [(0, "e"), (0.05, _packet(1)), (0, _packet(2)), (0, "*")]
+    entries = [*round_, (0, "+"), *round_, (100.0, "+")]
+
+    engine = _run(
+        clock,
+        entries,
+        params={"t_run": 60.0, "t_interval": 0.002},
+        continuous=True,
+    )
+
+    # The engine waits 0.5 s between rounds: 0.05 + 0.5 + 0.05 s.
+    assert _times(engine) == pytest.approx([0.05, 0.052, 0.6, 0.602], abs=1e-12)
+
+
+def test_the_default_interval_is_counted_when_none_is_given(
+    qapp, clock
+) -> None:
+    engine = _run(clock, _READ, params={"t_run": 0.5})
+
+    assert _times(engine)[1] - _times(engine)[0] == pytest.approx(0.1)
+
+
+# ---------------------------------------------------------------------------
+# Every other technique keeps the time its line arrived
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("technique", ["cv", "ca_alt_mux", "swv"])
+def test_other_techniques_keep_the_arrival_times(
+    qapp, clock, technique
+) -> None:
+    engine = _run(clock, _READ, technique=technique, params={})
+
+    arrived = [0.031, 0.331, 0.33105, 0.3311, 0.3321]
+    assert _times(engine) == pytest.approx(arrived, abs=1e-12)

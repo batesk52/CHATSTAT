@@ -284,7 +284,10 @@ class DataPoint:
 
     Attributes:
         timestamp: Time of acquisition in seconds relative to
-            measurement start. ``None`` if not yet assigned.
+            measurement start. ``None`` if not yet assigned. In CA it is
+            counted in sample intervals from the first sample of the
+            channel's run; in other techniques it is the time the point
+            reached the computer.
         channel: 1-indexed MUX channel that produced this sample.
         variables: Mapping of variable names to float values
             (e.g., ``{'set_potential': 0.5, 'current': 1.2e-6}``).

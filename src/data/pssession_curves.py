@@ -13,6 +13,7 @@ from src.comms.reading_metadata import (
     pstrace_status_code,
 )
 from src.data.models import (
+    ChannelData,
     DataPoint,
     MeasurementResult,
     default_re_ce_channel,
@@ -247,9 +248,11 @@ def build_curves_measurement(
                 dataset_values.extend([pot_arr, cur_arr, chg_arr])
 
     elif technique in _AMPEROMETRY:
-        # Build shared time axis (zero-based) from first channel
+        # Build shared time axis (zero-based) from first channel. The time
+        # of a CA point is counted by the engine (MeasurementEngine), so
+        # the axis and the charge below follow the instrument's interval.
         first_ch = measured[0] if measured else 1
-        first_ch_data = result.channel_data(first_ch)
+        first_ch_data = _amperometry_channel(result, first_ch)
         time_values = first_ch_data.timestamps()
 
         if time_values:
@@ -276,7 +279,7 @@ def build_curves_measurement(
         dataset_values.append(time_arr)
 
         for ch in measured:
-            ch_data = result.channel_data(ch)
+            ch_data = _amperometry_channel(result, ch)
             raw_times = ch_data.timestamps()
             currents = ch_data.values("current")
             cur_points = _current_points(ch_data.data_points)
@@ -409,6 +412,20 @@ def build_curves_measurement(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _amperometry_channel(result: MeasurementResult, ch: int) -> ChannelData:
+    """Return one channel's points for the current-against-time layout.
+
+    A CA point without a current (a damaged line) is left out, so each
+    current keeps its own time and the charge is integrated over the right
+    steps. The CSV file still has the row. Other techniques keep every
+    point, as before.
+    """
+    data = result.channel_data(ch)
+    if data.technique.lower() == "ca":
+        data.data_points = _current_points(data.data_points)
+    return data
 
 
 def _current_points(points: list[DataPoint]) -> list[DataPoint]:
