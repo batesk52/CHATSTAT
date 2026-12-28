@@ -39,7 +39,10 @@ from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from fake_pico_port import FakePicoPort  # noqa: E402
 from src.agent.engine_adapter import EngineAdapter  # noqa: E402
-from src.comms.serial_connection import PicoConnection  # noqa: E402
+from src.comms.serial_connection import (  # noqa: E402
+    PicoConnection,
+    PicoConnectionError,
+)
 from src.data.exporters import CSVExporter, PsSessionExporter  # noqa: E402
 from src.data.models import AutoSaveConfig, TechniqueConfig  # noqa: E402
 from src.engine import measurement_engine  # noqa: E402
@@ -486,9 +489,229 @@ def test_a_full_run_drops_nothing_and_logs_nothing(qapp, caplog) -> None:
     lines = _one_channel([_packet(pa) for pa in _TWENTY])
 
     with caplog.at_level(logging.INFO, logger=measurement_engine.__name__):
-        _run(qapp, lines, _config({KEY: 5}))
+        engine, _, _, _, _ = _run(qapp, lines, _config({KEY: 5}))
 
     assert not [r for r in caplog.records if "dropped" in r.getMessage()]
+    # Zero is a statement too: nothing was left out.
+    assert engine.result.samples_left_out == {3: 0}
+    assert engine.result.left_out_note == ""
+
+
+# ---------------------------------------------------------------------------
+# How many were dropped is kept, saved and reported
+# ---------------------------------------------------------------------------
+
+
+def _left_out_line(path: str) -> list[str]:
+    with open(path, encoding="utf-8") as handle:
+        return [ln.strip() for ln in handle if ln.startswith("# Samples left")]
+
+
+def test_the_result_counts_the_dropped_samples_per_channel(qapp) -> None:
+    # Channel 1 ends after 13 samples (3 left over), channel 3 after 9 (4).
+    lines = ["e", "M0007", *[_packet(pa) for pa in _TWENTY[:13]], "*"]
+    lines += ["M0007", *[_packet(pa) for pa in _TWENTY[:9]], "*", "+"]
+
+    engine, _, _, _, _ = _run(qapp, lines, _config({KEY: 5}, channels=(1, 3)))
+
+    assert engine.result.samples_left_out == {1: 3, 3: 4}
+    assert engine.result.left_out_note == (
+        "7 sample(s) left out: they did not fill a point of 5 samples"
+    )
+
+
+def test_stopping_and_pausing_count_too(qapp, clock) -> None:
+    lines = _one_channel([_packet(pa) for pa in _TWENTY])
+
+    stopped, _, _, _, _ = _run(
+        qapp, lines, _config({KEY: 5}), abort_after=14
+    )
+    paused, _, _, _, _ = _run(
+        qapp, lines, _config({KEY: 5}), clock=clock, pause=(9, 3.0)
+    )
+
+    assert stopped.result.samples_left_out == {3: 2}
+    # Two before the pause and three at the end.
+    assert paused.result.samples_left_out == {3: 5}
+
+
+def test_a_plain_run_keeps_and_saves_no_count(qapp, tmp_path) -> None:
+    lines = _one_channel([_packet(pa) for pa in _TWENTY[:13]])
+
+    engine, _, _, _, _ = _run(qapp, lines, _config())
+
+    assert engine.result.samples_left_out == {}
+    (path,) = CSVExporter().export_csv(engine.result, str(tmp_path))
+    assert _left_out_line(path) == []
+    session = PsSessionExporter().export_pssession(
+        engine.result, str(tmp_path / "ca.pssession")
+    )
+    assert "SamplesLeftOut" not in _session(session)
+
+
+@pytest.mark.parametrize(("samples", "left_out"), [(13, 3), (15, 0), (4, 4)])
+def test_the_saved_files_say_how_many_were_left_out(
+    qapp, tmp_path, samples, left_out
+) -> None:
+    lines = _one_channel([_packet(pa) for pa in _TWENTY[:samples]])
+
+    engine, _, _, _, dirs = _run(
+        qapp, lines, _config({KEY: 5}, auto_save_dir=str(tmp_path / "auto"))
+    )
+    exported = CSVExporter().export_csv(engine.result, str(tmp_path / "out"))
+    session = PsSessionExporter().export_pssession(
+        engine.result, str(tmp_path / "out" / "ca.pssession")
+    )
+
+    # The session file names every channel, also one that stored no point
+    # and so has no curve and no CSV file.
+    assert _session(session)["SamplesLeftOut"] == {"3": left_out}
+    if samples < 5:
+        assert exported == [] and dirs == []
+        return
+    expected = (
+        f"# Samples left out: {left_out} (measured, but they did not fill a "
+        "stored point; see samples_per_point)"
+    )
+    assert _left_out_line(exported[0]) == [expected]
+    assert _left_out_line(os.path.join(dirs[0], "ch03.csv")) == [expected]
+
+
+def test_an_auto_saved_file_counts_every_round(qapp, clock, tmp_path) -> None:
+    """The header is written after round 1 and is right after round 2."""
+    lines = ["e", "M0007", *[_packet(pa) for pa in _TWENTY[:7]], "*", "+"]
+    lines += ["e", "M0007", *[_packet(pa) for pa in _TWENTY[:9]], "*"]
+    lines += [(100.0, "+")]
+
+    engine, _, _, _, dirs = _run(
+        qapp,
+        lines,
+        _config(
+            {KEY: 5, "t_run": 60.0},
+            continuous=True,
+            auto_save_dir=str(tmp_path),
+        ),
+        clock=clock,
+    )
+
+    assert engine.result.samples_left_out == {3: 2 + 4}
+    path = os.path.join(dirs[0], "ch03.csv")
+    (line,) = _left_out_line(path)
+    assert line.startswith("# Samples left out: 6 ")
+    _, header, rows = _csv(path)
+    assert header[0] == "timestamp" and len(rows) == 2
+    assert os.listdir(dirs[0]) == ["ch03.csv"]  # no temporary file is left
+
+
+def _run_into_an_error(qapp, monkeypatch, how, lines, config, clock=None):
+    """Run ``lines``, then fail; return ``(engine, errors, folders)``."""
+    if how == "device":
+        lines = [*lines, "!4004"]
+    engine = MeasurementEngine()
+    connection = _ScriptedConnection(lines, clock=clock, engine=engine)
+    read = connection.read_response
+
+    def read_response(timeout=None) -> str:
+        if not connection._lines:  # noqa: SLF001
+            raise {"read": PicoConnectionError, "other": RuntimeError}[how](
+                "gone"
+            )
+        return read(timeout)
+
+    monkeypatch.setattr(connection, "read_response", read_response)
+    errors: list[str] = []
+    order: list[str] = []
+    engine.measurement_error.connect(errors.append)
+    engine.measurement_error.connect(lambda _message: order.append("error"))
+    dirs: list[str] = []
+    engine.auto_save_completed.connect(dirs.append)
+    engine.auto_save_completed.connect(lambda _dir: order.append("saved"))
+    monkeypatch.setattr(connection, "abort", lambda: order.append("cell off"))
+    engine._connection = connection  # noqa: SLF001
+    engine._config = config  # noqa: SLF001
+    engine.run()  # as the thread does, on this thread
+    assert order == ["cell off", "saved", "error"]
+    return engine, errors, dirs
+
+
+@pytest.mark.parametrize(
+    ("how", "message"),
+    [
+        ("device", "Device error: !4004"),
+        ("read", "Serial read error: gone"),
+        ("other", "Unexpected error: gone"),
+    ],
+)
+def test_an_error_leaves_whole_auto_saved_files(
+    qapp, tmp_path, monkeypatch, how, message
+) -> None:
+    """Channel 1 is complete; the error comes in the middle of channel 3."""
+    lines = ["e", "M0007", *[_packet(pa) for pa in _TWENTY[:5]], "*"]
+    lines += ["M0007", *[_packet(pa) for pa in _TWENTY[5:15]]]
+
+    engine, errors, dirs = _run_into_an_error(
+        qapp,
+        monkeypatch,
+        how,
+        lines,
+        _config({KEY: 5}, channels=(1, 3), auto_save_dir=str(tmp_path)),
+    )
+
+    assert errors == [message]
+    assert engine._writer is None  # noqa: SLF001
+    assert sorted(os.listdir(dirs[0])) == ["ch01.csv", "ch03.csv"]
+    for name, means in (("ch01.csv", [102.0]), ("ch03.csv", [205.0, 298.0])):
+        _, header, rows = _csv(os.path.join(dirs[0], name))
+        column = header.index("current")
+        assert [float(row[column]) * 1e9 for row in rows] == pytest.approx(
+            means
+        )
+
+
+@pytest.mark.parametrize("how", ["device", "read"])
+def test_an_error_leaves_the_final_counts_in_the_auto_saved_file(
+    qapp, clock, tmp_path, monkeypatch, how
+) -> None:
+    """Two left over in round 1, and three waiting when round 2 fails."""
+    lines = ["e", "M0007", *[_packet(pa) for pa in _TWENTY[:7]], "*", "+"]
+    lines += ["e", "M0007", *[_packet(pa) for pa in _TWENTY[:8]]]
+
+    engine, _, dirs = _run_into_an_error(
+        qapp,
+        monkeypatch,
+        how,
+        lines,
+        _config(
+            {KEY: 5, "t_run": 60.0},
+            continuous=True,
+            auto_save_dir=str(tmp_path),
+        ),
+        clock=clock,
+    )
+
+    assert engine.result.samples_left_out == {3: 2 + 3}
+    path = os.path.join(dirs[0], "ch03.csv")
+    (line,) = _left_out_line(path)
+    assert line.startswith("# Samples left out: 5 ")
+    _, _, rows = _csv(path)
+    assert len(rows) == 2
+
+
+def test_the_agents_result_says_how_many_were_left_out(qapp) -> None:
+    config = _config({KEY: 5})
+    lines = _one_channel([_packet(pa) for pa in _TWENTY[:13]])
+    short, _, _, _, _ = _run(qapp, lines, config)
+    full, _, _, _, _ = _run(
+        qapp, _one_channel([_packet(pa) for pa in _TWENTY]), config
+    )
+
+    summary = EngineAdapter._summarize(short.result, config)  # noqa: SLF001
+    assert summary["samples_left_out"] == {"3": 3}
+    assert summary["samples_left_out_note"].startswith("3 sample(s) left out")
+    json.dumps(summary)
+    summary = EngineAdapter._summarize(full.result, config)  # noqa: SLF001
+    assert summary["samples_left_out"] == {"3": 0}
+    assert "samples_left_out_note" not in summary
 
 
 def test_an_aborted_run_keeps_its_full_blocks_only(qapp, caplog) -> None:

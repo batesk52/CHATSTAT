@@ -6,13 +6,14 @@ non-EIS techniques. Matches PSTrace serialisation structure.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from src.comms.reading_metadata import (
     pstrace_range_code,
     pstrace_status_code,
 )
 from src.data.models import (
+    ChannelData,
     DataPoint,
     MeasurementResult,
     default_re_ce_channel,
@@ -27,6 +28,7 @@ from src.data.pssession_exporter import (
     default_appearance,
     random_hash,
 )
+from src.techniques.scripts import SAMPLES_PER_POINT_KEY, sample_interval
 
 # Voltammetry techniques (potential on X axis)
 _VOLTAMMETRY = {"cv", "lsv", "dpv", "swv"}
@@ -247,15 +249,22 @@ def build_curves_measurement(
                 dataset_values.extend([pot_arr, cur_arr, chg_arr])
 
     elif technique in _AMPEROMETRY:
-        # Build shared time axis (zero-based) from first channel
-        first_ch = measured[0] if measured else 1
-        first_ch_data = result.channel_data(first_ch)
-        time_values = first_ch_data.timestamps()
+        # Build the shared time axis (zero-based) from the channel with the
+        # most points, the first of them: a damaged line in one channel must
+        # not shorten it for the others. The time of a CA point is counted
+        # by the engine (MeasurementEngine), so the axis and the charge
+        # below follow the instrument's interval.
+        time_values = max(
+            (_amperometry_channel(result, ch).timestamps() for ch in measured),
+            key=len,
+            default=[],
+        )
+        set_interval = _ca_interval(result)
 
         if time_values:
             t0 = time_values[0]
             time_zeroed = [t - t0 for t in time_values]
-            interval = (
+            interval = set_interval or (
                 time_zeroed[-1] / (len(time_zeroed) - 1)
                 if len(time_zeroed) > 1
                 else 0.5
@@ -276,7 +285,7 @@ def build_curves_measurement(
         dataset_values.append(time_arr)
 
         for ch in measured:
-            ch_data = result.channel_data(ch)
+            ch_data = _amperometry_channel(result, ch)
             raw_times = ch_data.timestamps()
             currents = ch_data.values("current")
             cur_points = _current_points(ch_data.data_points)
@@ -297,7 +306,7 @@ def build_curves_measurement(
             color_idx += 1
 
             # Compute per-channel interval from zero-based times
-            ch_interval = (
+            ch_interval = set_interval or (
                 ch_time_zeroed[1] - ch_time_zeroed[0]
                 if len(ch_time_zeroed) >= 2
                 else 0.5
@@ -409,6 +418,34 @@ def build_curves_measurement(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _amperometry_channel(result: MeasurementResult, ch: int) -> ChannelData:
+    """Return one channel's points for the current-against-time layout.
+
+    A CA point without a current (a damaged line) is left out, so each
+    current keeps its own time and the charge is integrated over the right
+    steps. The CSV file still has the row. Other techniques keep every
+    point, as before.
+    """
+    data = result.channel_data(ch)
+    if data.technique.lower() == "ca":
+        data.data_points = _current_points(data.data_points)
+    return data
+
+
+def _ca_interval(result: MeasurementResult) -> Optional[float]:
+    """Return the spacing of the stored CA points as the run was given it.
+
+    None for another technique and for a result without ``t_interval``; the
+    interval then comes from the times, as before.
+    """
+    params = result.params
+    if result.technique.lower() != "ca" or "t_interval" not in params:
+        return None
+    if SAMPLES_PER_POINT_KEY in params:
+        return float(params["t_interval"])
+    return sample_interval("ca", params)
 
 
 def _current_points(points: list[DataPoint]) -> list[DataPoint]:

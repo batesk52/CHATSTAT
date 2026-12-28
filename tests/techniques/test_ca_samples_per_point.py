@@ -23,6 +23,7 @@ from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     SAMPLES_PER_POINT_KEY,
     SAMPLES_PER_POINT_TECHNIQUES,
+    expected_left_over,
     generate,
     optional_params,
     sample_interval,
@@ -278,6 +279,28 @@ def test_sample_interval_without_the_key_is_t_interval() -> None:
     assert sample_interval("ca", {}) == 0.1  # the CA default
 
 
+@pytest.mark.parametrize(
+    ("t_interval", "literal", "seconds"),
+    [
+        (1 / 300, "3m", 0.003),  # the script rounds these
+        (1 / 240, "4m", 0.004),
+        (1 / 667, "1m", 0.001),
+        (0.0025, "2500u", 0.0025),  # and writes these as they are
+        (0.0333, "33300u", 0.0333),
+        (1 / 7, "142857142857142832a", 1 / 7),
+    ],
+)
+def test_sample_interval_is_the_one_in_the_script(
+    t_interval: float, literal: str, seconds: float
+) -> None:
+    (loop,) = _loops(_ca(t_interval=t_interval))
+
+    assert loop == f"meas_loop_ca p c 250m {literal} 30"
+    assert sample_interval("ca", {"t_interval": t_interval}) == pytest.approx(
+        seconds, rel=1e-15
+    )
+
+
 # ---------------------------------------------------------------------------
 # Refusals
 # ---------------------------------------------------------------------------
@@ -488,6 +511,44 @@ def test_ca_alt_mux_keeps_its_own_samples_per_visit() -> None:
     assert optional_params("ca_alt_mux") == ()
     with pytest.raises(ValueError, match="offered for"):
         generate("ca_alt_mux", {KEY: 5}, [1, 2])
+
+
+# ---------------------------------------------------------------------------
+# What a run will leave out is known before it starts
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("t_run", "t_interval", "count", "expected"),
+    [
+        (30.0, 0.1, 50, (300, 0)),  # 15,000 samples of 2 ms
+        (2.05, 0.1, 50, (20, 25)),  # 1,025 samples
+        (0.05, 0.1, 50, (0, 25)),  # shorter than one point
+        (30.001, 0.1, 50, (300, 0)),  # half a sample more is no sample
+        (30.002, 0.1, 50, (300, 1)),
+        (0.3, 0.1, 3 * 2 - 1, (3, 0)),  # 0.3 / 0.1 is 2.999... in floats
+        (30.0, 0.099, 9, (303, 0)),  # 2,727.27 samples of 11 ms
+        (0.0, 0.1, 50, (0, 0)),
+        (-1.0, 0.1, 50, (0, 0)),
+        # The script writes these with a float error in the last digit.
+        (8388.96, 0.02, 10, (419448, 0)),
+        (16.4169, 0.0333, 9, (493, 0)),
+        (34131.018, 0.1, 50, (341310, 9)),
+    ],
+)
+def test_expected_left_over_counts_whole_samples(
+    t_run, t_interval, count, expected
+) -> None:
+    params = {**_PARAMS, "t_run": t_run, "t_interval": t_interval, KEY: count}
+
+    assert expected_left_over("ca", params) == expected
+
+
+def test_expected_left_over_has_nothing_to_say_without_the_key() -> None:
+    assert expected_left_over("ca", {**_PARAMS, "t_run": 2.05}) is None
+    assert expected_left_over("cv", {"scan_rate": 0.1}) is None
+    # No script can carry this t_run; the run is refused elsewhere.
+    assert expected_left_over("ca", {**_PARAMS, "t_run": "x", KEY: 50}) is None
 
 
 # ---------------------------------------------------------------------------

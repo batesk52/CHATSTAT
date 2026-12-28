@@ -30,7 +30,12 @@ from typing import Optional
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from src.comms.protocol import LoopMarker, PacketParser, ParsedPacket
+from src.comms.protocol import (
+    STATUS_TIMING_NOT_MET,
+    LoopMarker,
+    PacketParser,
+    ParsedPacket,
+)
 from src.comms.serial_connection import (
     MEASUREMENT_TIMEOUT,
     PicoConnection,
@@ -44,6 +49,7 @@ from src.data.models import (
     visit_metadata,
 )
 from src.techniques.scripts import (
+    SAMPLES_PER_POINT_KEY,
     generate,
     sample_interval,
     validate_samples_per_point,
@@ -68,6 +74,12 @@ _EMPTY_LINE = ""
 # This is what stops the "save?" prompt from lagging minutes (or never
 # firing) when a clean '+' END_MEAS marker isn't received.
 _EMPTY_CONFIRM_TIMEOUT = 2.0  # seconds
+
+# CA: a longer wait than this between two lines is a computer or an
+# instrument that stood still, not a reader that needs this long for a line.
+# The receive buffer holds more seconds of samples than this (2240 lines, 4 s
+# at 500 a second), so the lines that waited, read at once, take it off again.
+_LONGEST_SLOW_LINE_S = 1.0
 
 # EIS/GEIS sweep one frequency per packet, and the device holds the serial
 # line silent for the entire duration of each point. That per-point time
@@ -324,11 +336,13 @@ class MeasurementEngine(QThread):
             self._run_measurement()
         except PicoConnectionError as exc:
             self._ensure_cell_off()
+            self._close_auto_save_after_error()
             msg = f"Serial communication error: {exc}"
             logger.error(msg)
             self.measurement_error.emit(msg)
         except Exception as exc:
             self._ensure_cell_off()
+            self._close_auto_save_after_error()
             msg = f"Unexpected error: {exc}"
             logger.error(msg, exc_info=True)
             self.measurement_error.emit(msg)
@@ -423,6 +437,12 @@ class MeasurementEngine(QThread):
             electrode_config_mode=getattr(
                 config, "electrode_config_mode", "external"
             ),
+            # 0 for every channel, so a file says "none" when none was.
+            samples_left_out=(
+                dict.fromkeys(channels, 0)
+                if SAMPLES_PER_POINT_KEY in params
+                else {}
+            ),
         )
 
         # -- Initialise auto-save writer if enabled -------------------------
@@ -446,6 +466,8 @@ class MeasurementEngine(QThread):
                     config, "electrode_config_mode", ""
                 ),
                 re_ce_channels=getattr(config, "re_ce_channels", None),
+                samples_left_out=self.result.samples_left_out,
+                samples_late=self.result.samples_late,
             )
             logger.info("Auto-save enabled: %s", auto_dir)
             script_save_path = os.path.join(auto_dir, "_script.mscr")
@@ -462,9 +484,13 @@ class MeasurementEngine(QThread):
         # key is absent: every sample is then stored as it comes, and none
         # of the averaging below runs. generate() has checked the value.
         samples_per_point = validate_samples_per_point(technique, params)
-        sample_dt = (
-            sample_interval(technique, params) if samples_per_point else 0.0
-        )
+        # CA only: the interval the script gives the instrument. Sample
+        # times are counted in it (see the packet branch below). Every
+        # other technique keeps the time a line arrived.
+        counts_time = technique == "ca"
+        sample_dt = sample_interval(technique, params) if counts_time else 0.0
+        # CA: the time of each channel's last sample, on the clock that runs.
+        last_counted: dict[int, float] = {}
         round_num = 0
 
         while not self._abort_requested:
@@ -477,7 +503,7 @@ class MeasurementEngine(QThread):
                     save_to=script_save_path if round_num == 0 else None,
                 )
             except (PicoConnectionError, ValueError) as exc:
-                self._finish_writer()
+                self._close_auto_save_after_error()
                 self.measurement_error.emit(
                     f"Failed to send script: {exc}"
                 )
@@ -526,12 +552,18 @@ class MeasurementEngine(QThread):
             # Also holds the samples of a CA block (samples_per_point); a
             # new round starts with an empty one.
             avg_buffer: list[_Sample] = []
-            # CA with samples_per_point: the time the first sample of the
-            # channel's run arrived, and how many points of that run are
-            # stored. Both start again with every channel and every round.
-            block_t0: Optional[float] = None
-            blocks_stored = 0
+            # CA: the time the first sample of the channel's run arrived,
+            # and how many samples of that run have come. Both start
+            # again with every channel and every round.
+            run_t0: Optional[float] = None
+            samples_counted = 0
             resumes_seen = self._resume_count
+            # CA: how far the reader is behind the instrument (seconds),
+            # and its largest possible value from the run's first late
+            # sample on (None before that).
+            reader_behind = 0.0
+            most_behind: Optional[float] = None
+            last_arrival = 0.0
             consecutive_empty = 0
             # Per-read timeout while expecting data. For EIS/GEIS this is
             # scaled to the lowest swept frequency, because the device stays
@@ -564,6 +596,7 @@ class MeasurementEngine(QThread):
                             avg_buffer, samples_per_point, current_channel
                         )
                     self._ensure_cell_off()
+                    self._close_auto_save_after_error()
                     self.measurement_error.emit(
                         f"Serial read error: {exc}"
                     )
@@ -605,6 +638,7 @@ class MeasurementEngine(QThread):
                             avg_buffer, samples_per_point, current_channel
                         )
                     self._ensure_cell_off()
+                    self._close_auto_save_after_error()
                     self.measurement_error.emit(error_msg)
                     return
 
@@ -622,6 +656,82 @@ class MeasurementEngine(QThread):
                         elapsed = time.monotonic() - measurement_start_time
                     else:
                         elapsed = time.monotonic() - channel_start_time
+                    if counts_time:
+                        # CA: the time of a sample is counted, not taken
+                        # from the arrival of its line. Lines come in
+                        # bursts at fast rates, so arrival times give a
+                        # wrong time axis and a wrong charge. Sample k
+                        # (from 0) of this channel's run is at
+                        # t0 + k * sample_dt, where t0 is the time the
+                        # first one arrived.
+                        arrived = elapsed
+                        late = bool(
+                            (result.current_status or 0)
+                            & STATUS_TIMING_NOT_MET
+                        )
+                        resumed = self._resume_count != resumes_seen
+                        if resumed and samples_per_point is not None:
+                            # Samples from both sides of a pause do not
+                            # go into one mean.
+                            self._drop_unfinished_block(
+                                avg_buffer, samples_per_point, current_channel
+                            )
+                        if run_t0 is None or resumed:
+                            # Halt and Resume: the count of time starts
+                            # again at this sample, so the pause shows,
+                            # but never before the next sample's turn
+                            # (the first sample may have arrived late).
+                            # The same holds for a channel's next round.
+                            resumes_seen = self._resume_count
+                            run_t0 = arrived
+                            if current_channel in last_counted:
+                                run_t0 = max(
+                                    arrived,
+                                    last_counted[current_channel] + sample_dt,
+                                )
+                            samples_counted = 0
+                            reader_behind, most_behind = 0.0, None
+                        else:
+                            waited = min(
+                                arrived - last_arrival, _LONGEST_SLOW_LINE_S
+                            )
+                            behind = max(
+                                0.0, reader_behind + waited - sample_dt
+                            )
+                            if late:
+                                # "Timing not met": the instrument took
+                                # this sample after its turn, so the count
+                                # starts again here too, at the time it
+                                # arrived. That is too late by as much as
+                                # the reader was already behind, so this
+                                # is taken off.
+                                if most_behind is None:
+                                    most_behind = reader_behind
+                                run_t0 = max(
+                                    arrived - reader_behind,
+                                    run_t0 + samples_counted * sample_dt,
+                                )
+                                samples_counted = 0
+                                # A long wait before a late sample can be
+                                # the instrument's, a short one shows that
+                                # the reader catches up.
+                                reader_behind = min(reader_behind, behind)
+                            elif most_behind is None:
+                                reader_behind = behind
+                            else:
+                                # From the first late sample on the
+                                # reader's delay is no longer known, only
+                                # that it can shrink: never more than then.
+                                reader_behind = min(behind, most_behind)
+                        last_arrival = arrived
+                        elapsed = run_t0 + samples_counted * sample_dt
+                        samples_counted += 1
+                        last_counted[current_channel] = elapsed
+                        if late:
+                            counts = self.result.samples_late
+                            counts[current_channel] = (
+                                counts.get(current_channel, 0) + 1
+                            )
                     if current_channel not in logged_first_packet:
                         logged_first_packet.add(current_channel)
                         logger.debug(
@@ -662,28 +772,9 @@ class MeasurementEngine(QThread):
                         )
                     elif samples_per_point is not None:
                         # CA with samples_per_point: one stored point
-                        # for every N samples. Its time is counted, not
-                        # taken from the arrival of the lines, which come
-                        # in bursts at these rates: the time the first
-                        # sample of this channel's run arrived (where a
-                        # run without the setting has its first point),
-                        # plus the sample intervals up to the block's
-                        # last sample. Stored points are so exactly
-                        # t_interval apart.
-                        if self._resume_count != resumes_seen:
-                            # Halt and Resume: the samples from before
-                            # the pause do not go into one mean with
-                            # this one, and the count of time starts
-                            # again here, so the pause shows in the
-                            # stored times as it does in a plain run.
-                            resumes_seen = self._resume_count
-                            self._drop_unfinished_block(
-                                avg_buffer, samples_per_point, current_channel
-                            )
-                            block_t0 = None
-                            blocks_stored = 0
-                        if block_t0 is None:
-                            block_t0 = elapsed
+                        # for every N samples, at the counted time of the
+                        # block's last sample. Stored points are so
+                        # exactly t_interval apart.
                         avg_buffer.append(
                             (
                                 elapsed,
@@ -694,14 +785,8 @@ class MeasurementEngine(QThread):
                             )
                         )
                         if len(avg_buffer) >= samples_per_point:
-                            blocks_stored += 1
-                            last_sample = (
-                                blocks_stored * samples_per_point - 1
-                            )
                             data_point = _averaged_point(
-                                avg_buffer,
-                                current_channel,
-                                block_t0 + last_sample * sample_dt,
+                                avg_buffer, current_channel, elapsed
                             )
                             self.result.add_point(data_point)
                             self.data_point_ready.emit(data_point)
@@ -738,17 +823,17 @@ class MeasurementEngine(QThread):
                         pass  # compact loop marker, ignore
 
                     elif result == LoopMarker.END_LOOP:
+                        # CA: the channel's run is over; the next channel
+                        # counts from its own first sample.
+                        run_t0 = None
+                        samples_counted = 0
                         if samples_per_point is not None:
-                            # CA with samples_per_point: the channel's
-                            # run is over. Samples that do not fill a
-                            # block are dropped, never stored as a short
-                            # one, and the next channel counts from its
-                            # own first sample.
+                            # CA with samples_per_point: samples that do
+                            # not fill a block are dropped, never stored
+                            # as a short one.
                             self._drop_unfinished_block(
                                 avg_buffer, samples_per_point, current_channel
                             )
-                            block_t0 = None
-                            blocks_stored = 0
                         elif avg_buffer:
                             # Flush per-visit averaging buffer (ca_alt_mux
                             # with samples_per_visit > 1). One averaged
@@ -789,6 +874,7 @@ class MeasurementEngine(QThread):
                             ]
                             if not continuous:
                                 channel_start_time = time.monotonic()
+                                last_counted.clear()
                             self.channel_changed.emit(
                                 current_channel
                             )
@@ -891,17 +977,31 @@ class MeasurementEngine(QThread):
                 "Best-effort cell-off after error failed: %s", exc
             )
 
-    @staticmethod
+    def _close_auto_save_after_error(self) -> None:
+        """Save the points read so far and close the auto-save files.
+
+        For a run that ends in an error, after the cell is off. Normally a
+        channel's points are written when its run ends. A failure here is
+        logged only: the run's own error is the one to report.
+        """
+        for step in (self._flush_auto_save, self._finish_writer):
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - best effort
+                logger.warning("Auto-save after an error failed: %s", exc)
+
     def _drop_unfinished_block(
-        samples: list[_Sample], block_size: int, channel: int
+        self, samples: list[_Sample], block_size: int, channel: int
     ) -> None:
-        """Drop the samples of a CA block that was not filled, and log it.
+        """Drop the samples of a CA block that was not filled, and count them.
 
         A CA run with ``samples_per_point`` stores a point only for a full
         block. What is left when a channel's run or a round ends (a run
         that was aborted or cut off), or when the run was halted and
         resumed, is never stored as a short block: its mean would cover
-        another stretch of time than every other point.
+        another stretch of time than every other point. The number goes into
+        ``result.samples_left_out``, from where the window, the saved files
+        and the agent's result take it.
 
         Args:
             samples: The buffer of waiting samples; emptied here.
@@ -917,6 +1017,8 @@ class MeasurementEngine(QThread):
             len(samples),
             block_size,
         )
+        left_out = self.result.samples_left_out
+        left_out[channel] = left_out.get(channel, 0) + len(samples)
         samples.clear()
 
     def _flush_auto_save(self) -> None:
@@ -927,8 +1029,10 @@ class MeasurementEngine(QThread):
             self._last_flush_index :
         ]
         if new_points:
-            count = self._writer.flush_points(new_points)
+            # Moved on first: rows of a write that failed half-way must not
+            # be written again when the run's files are closed.
             self._last_flush_index = len(self.result.data_points)
+            count = self._writer.flush_points(new_points)
             logger.debug(
                 "Auto-saved %d points at loop boundary.", count
             )

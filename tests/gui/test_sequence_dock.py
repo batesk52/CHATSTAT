@@ -395,6 +395,48 @@ def test_no_retained_results_means_no_prompt(qapp, monkeypatch) -> None:
         window.close()
 
 
+@pytest.mark.parametrize("auto_saved", [True, False])
+def test_sequence_end_names_the_steps_with_late_samples(
+    qapp, tmp_path, monkeypatch, auto_saved
+) -> None:
+    """The message of step 1 is gone when step 2 ends; the end repeats it."""
+    from src.data.models import MeasurementResult
+
+    asked = []
+
+    def question(parent, title, text, *args, **kwargs):
+        asked.append(text)
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    window = MainWindow()
+    try:
+        window._on_sequence_started()  # noqa: SLF001
+        for late in ({3: 2}, {}):
+            window._on_measurement_started("ca")  # noqa: SLF001
+            if auto_saved:
+                window._step_autosave_dir = str(tmp_path)  # noqa: SLF001
+            window._on_measurement_finished(  # noqa: SLF001
+                MeasurementResult(
+                    technique="ca",
+                    params={"t_interval": 0.1},
+                    channels=[3],
+                    samples_late=late,
+                )
+            )
+        window._on_sequence_stopped()  # noqa: SLF001
+
+        note = "[Samples late or left out in step 1.]"
+        assert window.statusBar().currentMessage().endswith(note)
+        assert [note in text for text in asked] == ([] if auto_saved else [True])
+
+        # The next sequence starts with a clean list.
+        window._on_sequence_started()  # noqa: SLF001
+        assert window._sequence_samples_note() == ""  # noqa: SLF001
+    finally:
+        window.close()
+
+
 def test_sequence_end_saves_all_steps_when_accepted(
     qapp, tmp_path, monkeypatch
 ) -> None:

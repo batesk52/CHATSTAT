@@ -392,4 +392,18 @@ class PsSessionExporter:
             "ElectrodeConfigMode": electrode_mode,
             "ReCeChannels": list(re_ce_list),
         }
+        # Samples of a samples_per_point run that filled no stored point,
+        # per channel. ChatStat's own field; absent for every other run.
+        left_out = getattr(result, "samples_left_out", None)
+        if left_out:
+            session["SamplesLeftOut"] = {
+                str(ch): count for ch, count in left_out.items()
+            }
+        # CA samples flagged "timing not met", per channel that had one.
+        # ChatStat's own field too; absent for a run that kept time.
+        late = getattr(result, "samples_late", None)
+        if late:
+            session["SamplesLate"] = {
+                str(ch): count for ch, count in late.items()
+            }
         return session

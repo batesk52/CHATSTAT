@@ -518,13 +518,48 @@ def validate_samples_per_point(technique: str, params: Any) -> int | None:
     return None if plan is None else plan[0]
 
 
+def expected_left_over(technique: str, params: Any) -> tuple[int, int] | None:
+    """Stored points and left-over samples a whole CA run should give.
+
+    With ``samples_per_point`` a stored point needs N samples. The
+    instrument takes one sample per interval for as long as ``t_run``
+    lasts; what is left after the last full N is measured but not stored.
+    The counts are per channel and come from the two times the script
+    carries. A run that is stopped or paused leaves out other numbers.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The technique parameters.
+
+    Returns:
+        ``(points, left_over)``, or ``None`` without ``samples_per_point``
+        or with a ``t_run`` that is not a number (no script can carry it).
+
+    Raises:
+        ValueError: As :func:`validate_samples_per_point`.
+    """
+    plan = _sample_plan(technique, params)
+    if plan is None:
+        return None
+    count, sample_us = plan
+    t_run = params.get("t_run", _DEFAULTS[str(technique).lower()]["t_run"])
+    if not isinstance(t_run, (int, float)) or not math.isfinite(t_run):
+        return None
+    # Whole microseconds: a long time can carry its float error into the
+    # literal (8388.96 is written 8388959999999999p).
+    run_us = round(_si_literal_microseconds(_format_si(t_run)))
+    return divmod(max(0, run_us // sample_us), count)
+
+
 def sample_interval(technique: str, params: Any) -> float:
     """Seconds between two samples the instrument takes in a timed loop.
 
     This is the interval the script gives the instrument: ``t_interval``,
     or ``t_interval / samples_per_point`` when a CA run averages samples.
-    Code that needs the instrument's rate (not the spacing of the stored
-    points) asks here.
+    ``_format_si`` rounds some values with many digits (1/300 is written
+    ``3m``); the value returned is the one the script carries. Code that
+    needs the instrument's rate (not the spacing of the stored points) asks
+    here.
 
     Args:
         technique: Technique identifier (any case).
@@ -538,7 +573,10 @@ def sample_interval(technique: str, params: Any) -> float:
         return plan[1] / 1e6
     defaults = _DEFAULTS.get(str(technique).lower(), {})
     source = params if isinstance(params, dict) else {}
-    return float(source.get("t_interval", defaults.get("t_interval", 0.1)))
+    t_interval = float(
+        source.get("t_interval", defaults.get("t_interval", 0.1))
+    )
+    return float(_si_literal_microseconds(_format_si(t_interval)) / 10**6)
 
 
 def next_larger_eis_range(cr: str) -> str | None:

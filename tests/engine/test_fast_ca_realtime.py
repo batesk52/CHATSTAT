@@ -43,7 +43,7 @@ if _COMMS_TESTS not in sys.path:
     sys.path.insert(0, _COMMS_TESTS)
 
 import pyqtgraph as pg  # noqa: E402
-from PyQt6.QtCore import QEventLoop, QTimer  # noqa: E402
+from PyQt6.QtCore import QEventLoop, Qt, QTimer  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from fake_pico_port import FakePicoPort  # noqa: E402
@@ -111,9 +111,11 @@ def laptop_screen(monkeypatch):
 def _read_run(qapp, port: FakePicoPort, n_points: int, budget_s: float):
     """Run one CA read from ``port`` through connection, engine and plot.
 
-    Returns ``(engine, errors, ended)``: the engine with its result, the
-    error messages, and when the engine reported the end of the run. The
-    run is aborted when it takes longer than ``budget_s``.
+    Returns ``(engine, errors, ended, arrived)``: the engine with its
+    result, the error messages, when the engine reported the end of the
+    run, and when it stored each point. The stored time of a point is
+    counted, so it cannot say how far the reader was behind. The run is
+    aborted when it takes longer than ``budget_s``.
     """
     connection = PicoConnection("SIMULATED")
     connection._serial = port  # noqa: SLF001 - in place of the COM port
@@ -126,6 +128,11 @@ def _read_run(qapp, port: FakePicoPort, n_points: int, budget_s: float):
     plot.set_technique("ca")
     plot.show()
     engine.data_point_ready.connect(plot.on_data_point)
+    arrived: list[float] = []
+    engine.data_point_ready.connect(
+        lambda _point: arrived.append(time.perf_counter()),
+        Qt.ConnectionType.DirectConnection,  # on the engine's thread
+    )
 
     loop = QEventLoop()
     errors: list[str] = []
@@ -167,10 +174,12 @@ def _read_run(qapp, port: FakePicoPort, n_points: int, budget_s: float):
         plot.close()
         plot.deleteLater()
         qapp.processEvents()
-    return engine, errors, ended[0]
+    return engine, errors, ended[0], arrived
 
 
-def _check_kept_time(port, engine, errors, ended, screen, n_points, paced):
+def _check_kept_time(
+    port, engine, errors, ended, arrived, screen, n_points, paced
+):
     """The assertions shared by the short and the full-length run."""
     points = engine.result.data_points
     assert errors == [] and len(points) == n_points, (
@@ -188,9 +197,13 @@ def _check_kept_time(port, engine, errors, ended, screen, n_points, paced):
     assert ended - port.finished_at < 1.0
 
     # No point of the paced part arrived more than a second after its time.
-    arrival = np.array([p.timestamp for p in points[n_points - paced:]])
+    arrival = np.array(arrived[n_points - paced:])
     lag = (arrival - arrival[0]) - np.arange(paced) * _T_INTERVAL
     assert lag.max() < 1.0
+
+    # The stored times are the instrument's: one t_interval apart.
+    steps = np.diff([p.timestamp for p in points])
+    assert np.allclose(steps, _T_INTERVAL, rtol=0, atol=1e-9)
 
     # The plot kept up as well: the painter got a screen's worth of points
     # and drew at least every other second.
@@ -208,10 +221,12 @@ def test_the_last_ten_seconds_of_a_300_s_read_keep_time(qapp, laptop_screen) -> 
         reconfigure_s=_RECONFIGURE_S,
     )
 
-    engine, errors, ended = _read_run(qapp, port, _RUN_POINTS, budget_s=90.0)
+    engine, errors, ended, arrived = _read_run(
+        qapp, port, _RUN_POINTS, budget_s=90.0
+    )
 
     _check_kept_time(
-        port, engine, errors, ended, laptop_screen, _RUN_POINTS, paced
+        port, engine, errors, ended, arrived, laptop_screen, _RUN_POINTS, paced
     )
 
 
@@ -223,10 +238,19 @@ def test_a_whole_300_s_read_at_5_ms_keeps_time(qapp, laptop_screen) -> None:
     port = FakePicoPort(_T_INTERVAL, _RUN_POINTS, reconfigure_s=_RECONFIGURE_S)
     started = time.perf_counter()
 
-    engine, errors, ended = _read_run(qapp, port, _RUN_POINTS, budget_s=420.0)
+    engine, errors, ended, arrived = _read_run(
+        qapp, port, _RUN_POINTS, budget_s=420.0
+    )
 
     _check_kept_time(
-        port, engine, errors, ended, laptop_screen, _RUN_POINTS, _RUN_POINTS
+        port,
+        engine,
+        errors,
+        ended,
+        arrived,
+        laptop_screen,
+        _RUN_POINTS,
+        _RUN_POINTS,
     )
     run_s = _RUN_POINTS * _T_INTERVAL
     assert ended - started < run_s + 5.0
@@ -245,7 +269,9 @@ def test_a_run_after_a_cut_off_run_has_only_its_own_points(qapp) -> None:
     n_points = 400
     port = FakePicoPort(_T_INTERVAL, n_points, held_lines=107)
 
-    engine, errors, _ended = _read_run(qapp, port, n_points, budget_s=30.0)
+    engine, errors, _ended, _arrived = _read_run(
+        qapp, port, n_points, budget_s=30.0
+    )
 
     points = engine.result.data_points
     assert errors == []

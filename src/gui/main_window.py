@@ -121,6 +121,7 @@ from src.gui.agent_dock import (
 )
 from src.gui.eis_plot_container import EISPlotContainer
 from src.gui.mcp_controls import McpServerControl
+from src.gui.parameter_form import left_over_notice
 from src.gui.plot_widget import LivePlotWidget
 from src.gui.sequence_panel import SequencePanel
 from src.gui.toggle_switch import ToggleSwitch
@@ -134,6 +135,16 @@ APP_VERSION = "1.0.0"
 
 # Hover text for the pristine "Live" scratch tab (consumed by the next run).
 _SCRATCH_TOOLTIP = "New plot — choose a technique and run"
+
+
+def _samples_suffix(result: Optional[MeasurementResult]) -> str:
+    """Return " (n sample(s) left out or late ...)", or ``""`` for none."""
+    notes = [
+        getattr(result, "left_out_note", ""),
+        getattr(result, "late_note", ""),
+    ]
+    return "".join(f" ({note})" for note in notes if note)
+
 
 class _AgentFileDialogs:
     """Native save/open dialogs for the agent's preset/sequence tools.
@@ -308,6 +319,8 @@ class MainWindow(QMainWindow):
         # to save them; auto-saved steps are already on disk and are not
         # retained (no unbounded growth on long auto-saved runs).
         self._sequence_results: list[MeasurementResult] = []
+        # Numbers (from 1) of the steps that had late or left-out samples.
+        self._sequence_steps_noted: list[int] = []
         # Auto-save dir of the step currently finishing (set by the
         # engine's auto_save_completed, cleared at each step start) —
         # how the finished handler knows a step already saved itself.
@@ -483,6 +496,7 @@ class MainWindow(QMainWindow):
         start = getattr(result, "start_time", None)
         if start is not None:
             tip += f" · {start.strftime('%H:%M:%S')}"
+        tip += _samples_suffix(result)
         self._plot_tabs.setTabToolTip(idx, tip)
 
     @pyqtSlot(int)
@@ -1042,7 +1056,7 @@ class MainWindow(QMainWindow):
         n_channels = len(result.measured_channels)
         self.statusBar().showMessage(
             f"Agent measurement complete: {n_points} points "
-            f"across {n_channels} channel(s)"
+            f"across {n_channels} channel(s){_samples_suffix(result)}"
         )
         logger.info(
             "Agent measurement complete: %d points, %d channel(s).",
@@ -1441,16 +1455,22 @@ class MainWindow(QMainWindow):
         """
         return get_export_dir()
 
-    @pyqtSlot()
-    def _on_start_measurement(self) -> None:
-        """Gather config from panels and start the measurement engine."""
+    def _start_refused(self) -> bool:
+        """Say why Start cannot go ahead now; return False when it can."""
         refusal = self._mcp_driving_refusal()
         if refusal:
             QMessageBox.warning(self, "Instrument In Use", refusal)
             self.statusBar().showMessage("An MCP client is driving the instrument.")
-            return
+            return True
         if not self._connection.is_connected:
             self.statusBar().showMessage("Not connected to device.")
+            return True
+        return False
+
+    @pyqtSlot()
+    def _on_start_measurement(self) -> None:
+        """Gather config from panels and start the measurement engine."""
+        if self._start_refused():
             return
 
         technique = self._tech_panel.selected_technique()
@@ -1478,6 +1498,26 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("No working electrodes enabled.")
             return
         mode = wiring_mode_for(re_ce_channels)
+
+        # Samples per point: say so now if the end of the run will not
+        # fill a point. The run is still allowed.
+        notice = left_over_notice(technique, params)
+        if notice:
+            reply = QMessageBox.question(
+                self,
+                "Samples Will Be Left Out",
+                f"{notice}\n\nStart anyway?",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                self.statusBar().showMessage(f"Not started: {notice}")
+                return
+            # An agent can take the instrument or disconnect it while the
+            # question is open. (start_measurement refuses a busy engine.)
+            if self._start_refused():
+                return
 
         # Build auto-save config purely from the GUI toggle — auto-save is
         # fully opt-in for every technique (no forced provenance saves).
@@ -1560,6 +1600,7 @@ class MainWindow(QMainWindow):
         # Start collecting the results of steps that don't auto-save, for
         # the end-of-run save prompt.
         self._sequence_results = []
+        self._sequence_steps_noted = []
         self._meas_panel.set_disabled()
         self._status_progress.setText("Sequence running")
 
@@ -1590,6 +1631,18 @@ class MainWindow(QMainWindow):
                 tooltip=_SCRATCH_TOOLTIP,
             )
         self._offer_sequence_save()
+        # A step's own message was replaced when the next step ended.
+        note = self._sequence_samples_note()
+        if note:
+            shown = self.statusBar().currentMessage()
+            self.statusBar().showMessage(f"{shown} {note}".strip())
+
+    def _sequence_samples_note(self) -> str:
+        """Name the steps that had late or left-out samples, or ``""``."""
+        if not self._sequence_steps_noted:
+            return ""
+        steps = ", ".join(str(n) for n in self._sequence_steps_noted)
+        return f"[Samples late or left out in step {steps}.]"
 
     def _offer_sequence_save(self) -> None:
         """Prompt to save retained (non-auto-saved) sequence step data."""
@@ -1599,11 +1652,12 @@ class MainWindow(QMainWindow):
             return
 
         n = len(results)
+        note = self._sequence_samples_note()
         reply = QMessageBox.question(
             self,
             "Save Sequence Data",
             f"The sequence ended with {n} completed step(s) that were "
-            "not auto-saved. Save them now?",
+            "not auto-saved. Save them now?" + (f"\n\n{note}" if note else ""),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -1751,7 +1805,7 @@ class MainWindow(QMainWindow):
         n_channels = len(result.measured_channels)
         self.statusBar().showMessage(
             f"Measurement complete: {n_points} points "
-            f"across {n_channels} channel(s)"
+            f"across {n_channels} channel(s){_samples_suffix(result)}"
         )
         logger.info(
             "Measurement complete: %d points, %d channel(s).",
@@ -1764,6 +1818,8 @@ class MainWindow(QMainWindow):
         # single-run Start control — the SequenceRunner drives the next
         # step and the sequence_stopped signal restores the controls.
         if self._sequence_active:
+            if _samples_suffix(result):
+                self._sequence_steps_noted.append(self._seq_plot_n)
             # Per-step export prompts stay suppressed mid-queue. A step
             # that auto-saved (its CSVs + _script.mscr are already on
             # disk) gets its .pssession written into the same folder now
@@ -1799,7 +1855,8 @@ class MainWindow(QMainWindow):
                 self,
                 "Auto-Save Complete",
                 f"Data auto-saved during measurement.\n"
-                f"{n_points} points across {n_channels} channel(s).\n\n"
+                f"{n_points} points across {n_channels} channel(s)"
+                f"{_samples_suffix(result)}.\n\n"
                 "Use File > Export for additional formats.",
             )
         else:
@@ -1833,7 +1890,10 @@ class MainWindow(QMainWindow):
         # as auto-saved.
         self._auto_save_active = False
         self._status_progress.setText("Error")
-        self.statusBar().showMessage(f"Error: {message}")
+        partial = getattr(sender or self._engine, "result", None)
+        self.statusBar().showMessage(
+            f"Error: {message}{_samples_suffix(partial)}"
+        )
         logger.error("Measurement error: %s", message)
 
         # Enable export if we collected any data (e.g. abort mid-EIS)
@@ -1867,7 +1927,8 @@ class MainWindow(QMainWindow):
         reply = QMessageBox.question(
             self,
             "Export Results",
-            f"Measurement complete ({result.num_points} points).\n"
+            f"Measurement complete ({result.num_points} points)"
+            f"{_samples_suffix(result)}.\n"
             "Export results to CSV and .pssession?",
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No,
@@ -2233,9 +2294,17 @@ class MainWindow(QMainWindow):
                 return
 
         self._tech_panel.set_technique(preset.technique)
+        if self._tech_panel.selected_technique() != preset.technique.lower():
+            # The list does not offer it; the form shows another technique.
+            self.statusBar().showMessage(
+                f'Preset "{preset.name}" was not applied: this version does '
+                f"not offer the technique {preset.technique}."
+            )
+            return
         # A preset is a whole configuration: an optional field it does
         # not name (the CA measuring share, the CA samples per point) is
-        # emptied, not left as it was.
+        # emptied, not left as it was, and the CA range selection goes
+        # back to "auto".
         self._tech_panel.set_params(preset.params, complete=True)
 
         # Restore the preset's wiring into the table. A preset that names

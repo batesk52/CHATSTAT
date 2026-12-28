@@ -41,7 +41,7 @@ from PyQt6.QtWidgets import (
 from src.data.presets import PresetManager
 from src.data.sequence import Sequence, SequenceStep
 from src.engine.sequence_runner import SequenceRunner
-from src.gui.parameter_form import optional_param_problem
+from src.gui.parameter_form import left_over_notice, optional_param_problem
 from src.gui.sequence_step_widget import SequenceStepWidget
 
 logger = logging.getLogger(__name__)
@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 # File dialog filter for sequence files (sequencer feature).
 _SEQUENCE_FILE_FILTER = "MUX16 sequences (*.mux16seq)"
 _SEQUENCE_FILE_SUFFIX = ".mux16seq"
+# Run's question names this many steps, so that its buttons stay on the
+# screen however long the sequence is.
+_MAX_STEPS_NAMED = 3
 
 # Type alias: a zero-arg callable returning the current connection (or
 # None when disconnected).  Injected so the panel never owns the
@@ -284,6 +287,20 @@ class SequencePanel(QWidget):
                 return f"Step {index}: {problem}"
         return None
 
+    def left_over_notices(self) -> list[str]:
+        """Name the steps whose last samples will not fill a point.
+
+        Run says so before it starts; such a step is allowed. Call it when
+        :meth:`step_problem` has found nothing.
+        """
+        notices = []
+        for index, widget in enumerate(self._step_widgets(), start=1):
+            step = widget.step()
+            notice = left_over_notice(step.technique, step.params)
+            if notice:
+                notices.append(f"Step {index}: {notice}")
+        return notices
+
     def load_sequence(self, sequence: Sequence) -> None:
         """Replace the stack with a sequence's steps.
 
@@ -460,24 +477,14 @@ class SequencePanel(QWidget):
 
     # -- run / stop --------------------------------------------------------
 
-    @pyqtSlot()
-    def _on_run(self) -> None:
-        """Build a SequenceRunner and start the current sequence."""
-        if self._runner is not None:
-            return
-        if self._preset_mgr is None or self._engine is None:
-            QMessageBox.warning(
-                self,
-                "Not Ready",
-                "Sequencer is not wired to a preset store and engine.",
-            )
-            return
+    def _start_refused(self) -> bool:
+        """Say why a sequence cannot start now; return False when it can."""
         # Another driver (an MCP client) may hold the instrument even with
         # the engine idle, for example while the person swaps the cell.
         refusal = self._start_guard() if self._start_guard is not None else None
         if refusal:
             QMessageBox.warning(self, "Instrument In Use", refusal)
-            return
+            return True
         # Refuse a busy engine BEFORE emitting sequence_started: the main
         # window reacts to that signal by resetting the plot tabs and
         # locking the single-run controls, so letting the runner discover
@@ -490,6 +497,32 @@ class SequencePanel(QWidget):
                 "A measurement is already running. Stop it before "
                 "starting a sequence.",
             )
+            return True
+        if (
+            self._connection_provider is not None
+            and self._connection_provider() is None
+        ):
+            QMessageBox.warning(
+                self,
+                "Not Connected",
+                "No active connection. Connect to the device first.",
+            )
+            return True
+        return False
+
+    @pyqtSlot()
+    def _on_run(self) -> None:
+        """Build a SequenceRunner and start the current sequence."""
+        if self._runner is not None:
+            return
+        if self._preset_mgr is None or self._engine is None:
+            QMessageBox.warning(
+                self,
+                "Not Ready",
+                "Sequencer is not wired to a preset store and engine.",
+            )
+            return
+        if self._start_refused():
             return
         sequence = self.build_sequence()
         if not sequence.steps:
@@ -505,6 +538,26 @@ class SequencePanel(QWidget):
                 f"Cannot start the sequence: {problem}",
             )
             return
+        notices = self.left_over_notices()
+        if notices:
+            more = len(notices) - _MAX_STEPS_NAMED
+            if more > 0:
+                notices[_MAX_STEPS_NAMED:] = [f"... and {more} more step(s)."]
+            reply = QMessageBox.question(
+                self,
+                "Samples Will Be Left Out",
+                "\n\n".join([*notices, "Start anyway?"]),
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            # An agent can take the instrument, start a run or disconnect
+            # while the question is open.
+            if (
+                reply != QMessageBox.StandardButton.Yes
+                or self._start_refused()
+            ):
+                return
 
         connection = (
             self._connection_provider()

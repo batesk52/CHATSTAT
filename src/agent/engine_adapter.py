@@ -1851,4 +1851,19 @@ class EngineAdapter:
             rs = ca_range_status(result, list(config.channels))
             summary["range_status"] = rs["per_channel"]
             summary["range_status_note"] = rs["note"]
+            # samples_per_point: samples measured but not stored.
+            left_out = getattr(result, "samples_left_out", None)
+            if left_out:
+                summary["samples_left_out"] = {
+                    str(ch): count for ch, count in left_out.items()
+                }
+                if result.left_out_note:
+                    summary["samples_left_out_note"] = result.left_out_note
+            # Samples the instrument took late: the times are estimates.
+            late = getattr(result, "samples_late", None)
+            if late:
+                summary["samples_late"] = {
+                    str(ch): count for ch, count in late.items()
+                }
+                summary["samples_late_note"] = result.late_note
         return summary
