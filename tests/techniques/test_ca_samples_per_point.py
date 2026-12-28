@@ -508,6 +508,10 @@ def test_ca_alt_mux_keeps_its_own_samples_per_visit() -> None:
         (30.0, 0.099, 9, (303, 0)),  # 2,727.27 samples of 11 ms
         (0.0, 0.1, 50, (0, 0)),
         (-1.0, 0.1, 50, (0, 0)),
+        # The script writes these with a float error in the last digit.
+        (8388.96, 0.02, 10, (419448, 0)),
+        (16.4169, 0.0333, 9, (493, 0)),
+        (34131.018, 0.1, 50, (341310, 9)),
     ],
 )
 def test_expected_left_over_counts_whole_samples(

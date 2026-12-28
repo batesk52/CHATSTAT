@@ -545,7 +545,9 @@ def expected_left_over(technique: str, params: Any) -> tuple[int, int] | None:
     t_run = params.get("t_run", _DEFAULTS[str(technique).lower()]["t_run"])
     if not isinstance(t_run, (int, float)) or not math.isfinite(t_run):
         return None
-    run_us = _si_literal_microseconds(_format_si(t_run))
+    # Whole microseconds: a long time can carry its float error into the
+    # literal (8388.96 is written 8388959999999999p).
+    run_us = round(_si_literal_microseconds(_format_si(t_run)))
     return divmod(max(0, run_us // sample_us), count)
 
 
