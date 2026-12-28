@@ -36,6 +36,14 @@ Already matching (no override): `e_begin → E_BEGIN`, `e_end → E_END`,
 `e_step → E_STEP`, `scan_rate → SCAN_RATE`, `n_scans → N_SCANS`,
 `n_freq → N_FREQ`, `t_run → T_RUN`, `t_interval → T_INTERVAL`.
 
+## The application's own keys (not PSTrace keys)
+Every parameter without a mapping above is written under its own name in
+upper case, for example `CR`, `BW_HZ`, `RANGE_MODE` and, when a CA run set
+it, `ACQUISITION_FRAC` (the acquisition fraction, MethodSCRIPT
+`set_acquisition_frac`). These lines record the run for a later reader of
+the file. They are not keys PSTrace reads: no PSTrace key for the
+acquisition fraction has been verified, so none is mapped.
+
 ## Not yet verified (no reference file)
 - **DPV** pulse keys (`e_pulse`, `t_pulse`) — couldn't be confirmed
   without a native PSTrace DPV file, so DPV has been **deactivated**

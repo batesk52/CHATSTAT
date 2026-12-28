@@ -71,6 +71,7 @@ from src.techniques.scripts import (
     at_top_of_suggested_ranges,
     next_larger_current_range,
     next_larger_eis_range,
+    optional_params,
     supported_techniques,
     technique_params,
 )
@@ -943,8 +944,9 @@ def build_technique_config(
 
     Starts from ``technique_params(technique)`` and overlays the user
     args.  Unknown parameter keys are rejected with a message listing
-    the allowed keys.  Wiring validation (electrode mode, RE/CE list,
-    channel ranges) is delegated to ``TechniqueConfig.__post_init__``;
+    the allowed keys (the defaults plus ``optional_params(technique)``,
+    such as the CA ``acquisition_frac``).  Wiring validation (electrode
+    mode, RE/CE list, channel ranges) is delegated to ``TechniqueConfig.__post_init__``;
     its ``ValueError`` is re-raised with a clean message.
 
     Args:
@@ -979,11 +981,14 @@ def build_technique_config(
             f"Hardware-verified techniques: {supported_techniques()}"
         ) from None
 
-    unknown = sorted(set(merged_args) - set(defaults))
+    # Optional parameters have no default: given, they are part of the
+    # run; left out, they are not in the parameter set at all.
+    allowed = set(defaults) | set(optional_params(technique))
+    unknown = sorted(set(merged_args) - allowed)
     if unknown:
         raise ValueError(
             f"Unknown parameter(s) for technique {technique!r}: "
-            f"{unknown}. Allowed parameters: {sorted(defaults)}"
+            f"{unknown}. Allowed parameters: {sorted(allowed)}"
         )
     params = {**defaults, **merged_args}
 

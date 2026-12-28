@@ -39,6 +39,7 @@ from src.agent.setup_wiring import (
     setup_prop,
 )
 from src.techniques.scripts import (
+    ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
     EIS_RANGE_MODES,
     RANGE_MODES,
@@ -192,6 +193,35 @@ def _range_mode_prop() -> dict[str, Any]:
     }
 
 
+def _acquisition_frac_prop() -> dict[str, Any]:
+    """Schema for the CA acquisition fraction."""
+    return {
+        "type": "number",
+        "description": (
+            "Share of each sampling interval in which the instrument "
+            "measures: a number greater than 0 and less than 1 "
+            "(MethodSCRIPT set_acquisition_frac). Left out, nothing is "
+            "sent and the instrument uses its default, 0.25. Mains pickup "
+            "averages out when the instrument measures over whole mains "
+            "cycles. Measured on an EmStat Pico (2026-12-27, t_interval "
+            "0.099 and 0.1): the real measuring time is about 0.893 of "
+            "t_interval times this share. So for 60 Hz mains at "
+            "t_interval 0.1, 0.373 gives two whole cycles and 0.1866 "
+            "gives one cycle; 0.3333 gives 29.8 ms and the default 0.25 "
+            "gives 22.3 ms, neither a whole number of cycles. For other "
+            "cases: share = cycles / (mains frequency x t_interval x "
+            "0.893). On a dry strip 0.373 left under 1 nA of slow wave "
+            "where the default left 24 to 57 nA. It has not been measured "
+            "in a cell with liquid, at other intervals or with 50 Hz "
+            "mains. A large share leaves less time for the rest of each "
+            "interval and can make the instrument miss its sample times: "
+            "after a run with this set, look in range_status for points "
+            "with the status timing_not_met. Set it only when the user "
+            "asks."
+        ),
+    }
+
+
 def _bw_prop() -> dict[str, Any]:
     """Schema for the potentiostat bandwidth."""
     return _num("Potentiostat bandwidth in Hz (default 400).")
@@ -320,7 +350,11 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "'auto' (default) the instrument may switch range "
                 "during the hold, and a switch can put a small step "
                 "in the trace; range_mode 'fixed' holds the range "
-                "that cr selects, so there is no switch."
+                "that cr selects, so there is no switch. "
+                "acquisition_frac (optional) sets the share of each "
+                "interval in which the instrument measures; the value "
+                "used comes back in 'params', and it is absent there "
+                "when the run used the instrument's default."
                 + _RUN_RULES
             ),
             "input_schema": _measurement_schema({
@@ -339,6 +373,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
                 "range_mode": _range_mode_prop(),
+                ACQUISITION_FRAC_KEY: _acquisition_frac_prop(),
             }),
         },
         {
@@ -742,8 +777,9 @@ def _make_measurement_handler(
         # A model may send null for an option it does not use; that is
         # "not given" (the default), as for electrode_setup. Any other
         # wrong value is refused where the run is built.
-        if "range_mode" in args and args["range_mode"] is None:
-            del args["range_mode"]
+        for option in ("range_mode", ACQUISITION_FRAC_KEY):
+            if option in args and args[option] is None:
+                del args[option]
         return await runner(
             args,
             channels=channels,

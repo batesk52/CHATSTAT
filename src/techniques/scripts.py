@@ -216,6 +216,119 @@ def validate_range_mode(technique: str, params: Any) -> str:
     return mode
 
 
+#: The optional CA parameter that sets the acquisition fraction: the share
+#: of each ``meas_loop_ca`` interval in which the converter measures
+#: (``set_acquisition_frac``, MethodSCRIPT manual v1.10 section 14.16.1;
+#: EmStat Pico, MethodSCRIPT 1.3 and later). The key is not in
+#: ``_DEFAULTS``: left out, no line is written and the instrument keeps the
+#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one CA has
+#: always sent.
+ACQUISITION_FRAC_KEY = "acquisition_frac"
+
+#: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
+#: shared by every low-speed technique, but only CA has a reason to change
+#: the fraction so far, and none has been run with it.
+ACQUISITION_FRAC_TECHNIQUES = ("ca",)
+
+#: Decimal places kept when the fraction is written. The literal is an
+#: integer and an SI prefix (``250m`` in the manual's example). The manual
+#: gives no limit for the number of digits of such a literal; its integer
+#: variables are 32-bit. Six places (``u``) keep the integer to six digits
+#: at most, far inside that. One step is then 0.1 microseconds of a 0.1 s
+#: interval.
+_ACQUISITION_FRAC_DECIMALS = 6
+
+
+def optional_params(technique: str) -> tuple[str, ...]:
+    """Parameter names a technique accepts that have no default value.
+
+    :func:`technique_params` lists the parameters that are always present
+    (the GUI builds one field for each). The names here may be given or
+    left out; left out, the script does not change.
+
+    Args:
+        technique: Technique identifier (any case).
+
+    Returns:
+        The optional parameter names; empty for most techniques.
+    """
+    if str(technique).lower() in ACQUISITION_FRAC_TECHNIQUES:
+        return (ACQUISITION_FRAC_KEY,)
+    return ()
+
+
+def validate_acquisition_frac(technique: str, params: Any) -> float | None:
+    """Check ``acquisition_frac`` and return the fraction that is written.
+
+    Called where every run is built (``TechniqueConfig``) and again by
+    :func:`generate`, so a wrong value is refused before any script exists
+    and is never replaced by the default without saying so.
+
+    The manual requires a fraction greater than 0 and smaller than 1. The
+    value is rounded to six decimal places, the precision of the literal
+    in the script, and the rounded value is the one returned.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The technique parameters; a missing key means "not set".
+
+    Returns:
+        The rounded fraction, or ``None`` when the key is missing (the
+        instrument then uses its default, 0.25).
+
+    Raises:
+        ValueError: If the value is not a number greater than 0 and less
+            than 1 (after rounding), or the technique is outside
+            :data:`ACQUISITION_FRAC_TECHNIQUES`.
+    """
+    if not isinstance(params, dict) or ACQUISITION_FRAC_KEY not in params:
+        return None
+    value = params[ACQUISITION_FRAC_KEY]
+    if str(technique).lower() not in ACQUISITION_FRAC_TECHNIQUES:
+        raise ValueError(
+            f"{ACQUISITION_FRAC_KEY} is offered for "
+            f"{list(ACQUISITION_FRAC_TECHNIQUES)} only; got technique "
+            f"{technique!r}"
+        )
+    refusal = (
+        f"{ACQUISITION_FRAC_KEY} must be a number greater than 0 and less "
+        f"than 1 (the share of each interval in which the instrument "
+        f"measures); got {value!r}. Leave it out for the instrument's "
+        "default, 0.25."
+    )
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(refusal)
+    if not math.isfinite(value):
+        raise ValueError(refusal)
+    rounded = round(float(value), _ACQUISITION_FRAC_DECIMALS)
+    if not 0.0 < rounded < 1.0:
+        raise ValueError(refusal)
+    return rounded
+
+
+def format_acquisition_frac(value: float) -> str:
+    """Write an acquisition fraction as a MethodSCRIPT literal.
+
+    One third is ``333333u`` and one sixth is ``166667u``; a quarter is
+    ``250m``, as in the manual's example. The value is rounded to six
+    decimal places first: :func:`_format_si` alone would write one third
+    with an 18-digit integer (``333333333333333312a``).
+
+    Args:
+        value: A fraction greater than 0 and less than 1.
+
+    Returns:
+        The literal, an integer of at most six digits and ``m`` or ``u``.
+
+    Raises:
+        ValueError: If *value* is not a usable fraction.
+    """
+    rounded = validate_acquisition_frac(
+        ACQUISITION_FRAC_TECHNIQUES[0], {ACQUISITION_FRAC_KEY: value}
+    )
+    return _format_si(rounded)
+
+
 def next_larger_eis_range(cr: str) -> str | None:
     """Return the next-larger EIS current range above ``cr``, or None.
 
@@ -501,6 +614,13 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     ``set_autoranging ba`` as the newer forms). They are kept here so the
     default script stays byte for byte what has been run on the
     instrument.
+
+    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA only) adds one
+    line, ``set_acquisition_frac {fraction}``, directly after
+    ``set_pgstat_mode 2``: that command sets the fraction back to 0.25, so
+    the line has to follow it (manual v1.10 section 14.16.1). Without the
+    key no line is written. The fraction stays in force for every channel
+    of the run, because the mode is set once.
     """
     lines: list[str] = []
     lines.append("e")
@@ -512,6 +632,9 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     lines.append("set_pgstat_mode 0")
     lines.append("set_pgstat_chan 0")
     lines.append("set_pgstat_mode 2")
+    if params.get(ACQUISITION_FRAC_KEY) is not None:
+        frac = format_acquisition_frac(params[ACQUISITION_FRAC_KEY])
+        lines.append(f"set_acquisition_frac {frac}")
     lines.append(f"set_max_bandwidth {bw}")
     lines.append("set_pot_range -1 1")
     lines.append(f"set_cr {cr}")
@@ -1205,6 +1328,7 @@ def generate(
     merged = dict(_DEFAULTS.get(technique, {}))
     merged.update(params)
     validate_range_mode(technique, merged)
+    validate_acquisition_frac(technique, merged)
 
     # Build preamble
     if preamble_fn == _preamble_ocp:
