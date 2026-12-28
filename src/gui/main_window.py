@@ -1453,16 +1453,22 @@ class MainWindow(QMainWindow):
         """
         return get_export_dir()
 
-    @pyqtSlot()
-    def _on_start_measurement(self) -> None:
-        """Gather config from panels and start the measurement engine."""
+    def _start_refused(self) -> bool:
+        """Say why Start cannot go ahead now; return False when it can."""
         refusal = self._mcp_driving_refusal()
         if refusal:
             QMessageBox.warning(self, "Instrument In Use", refusal)
             self.statusBar().showMessage("An MCP client is driving the instrument.")
-            return
+            return True
         if not self._connection.is_connected:
             self.statusBar().showMessage("Not connected to device.")
+            return True
+        return False
+
+    @pyqtSlot()
+    def _on_start_measurement(self) -> None:
+        """Gather config from panels and start the measurement engine."""
+        if self._start_refused():
             return
 
         technique = self._tech_panel.selected_technique()
@@ -1494,8 +1500,8 @@ class MainWindow(QMainWindow):
         # Samples per point: say so now if the end of the run will not
         # fill a point. The run is still allowed.
         notice = left_over_notice(technique, params)
-        if notice and (
-            QMessageBox.question(
+        if notice:
+            reply = QMessageBox.question(
                 self,
                 "Samples Will Be Left Out",
                 f"{notice}\n\nStart anyway?",
@@ -1503,10 +1509,13 @@ class MainWindow(QMainWindow):
                 | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
-            != QMessageBox.StandardButton.Yes
-        ):
-            self.statusBar().showMessage(f"Not started: {notice}")
-            return
+            if reply != QMessageBox.StandardButton.Yes:
+                self.statusBar().showMessage(f"Not started: {notice}")
+                return
+            # An agent can take the instrument or disconnect it while the
+            # question is open. (start_measurement refuses a busy engine.)
+            if self._start_refused():
+                return
 
         # Build auto-save config purely from the GUI toggle — auto-save is
         # fully opt-in for every technique (no forced provenance saves).

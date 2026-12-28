@@ -474,24 +474,14 @@ class SequencePanel(QWidget):
 
     # -- run / stop --------------------------------------------------------
 
-    @pyqtSlot()
-    def _on_run(self) -> None:
-        """Build a SequenceRunner and start the current sequence."""
-        if self._runner is not None:
-            return
-        if self._preset_mgr is None or self._engine is None:
-            QMessageBox.warning(
-                self,
-                "Not Ready",
-                "Sequencer is not wired to a preset store and engine.",
-            )
-            return
+    def _start_refused(self) -> bool:
+        """Say why a sequence cannot start now; return False when it can."""
         # Another driver (an MCP client) may hold the instrument even with
         # the engine idle, for example while the person swaps the cell.
         refusal = self._start_guard() if self._start_guard is not None else None
         if refusal:
             QMessageBox.warning(self, "Instrument In Use", refusal)
-            return
+            return True
         # Refuse a busy engine BEFORE emitting sequence_started: the main
         # window reacts to that signal by resetting the plot tabs and
         # locking the single-run controls, so letting the runner discover
@@ -504,6 +494,32 @@ class SequencePanel(QWidget):
                 "A measurement is already running. Stop it before "
                 "starting a sequence.",
             )
+            return True
+        if (
+            self._connection_provider is not None
+            and self._connection_provider() is None
+        ):
+            QMessageBox.warning(
+                self,
+                "Not Connected",
+                "No active connection. Connect to the device first.",
+            )
+            return True
+        return False
+
+    @pyqtSlot()
+    def _on_run(self) -> None:
+        """Build a SequenceRunner and start the current sequence."""
+        if self._runner is not None:
+            return
+        if self._preset_mgr is None or self._engine is None:
+            QMessageBox.warning(
+                self,
+                "Not Ready",
+                "Sequencer is not wired to a preset store and engine.",
+            )
+            return
+        if self._start_refused():
             return
         sequence = self.build_sequence()
         if not sequence.steps:
@@ -520,8 +536,8 @@ class SequencePanel(QWidget):
             )
             return
         notices = self.left_over_notices()
-        if notices and (
-            QMessageBox.question(
+        if notices:
+            reply = QMessageBox.question(
                 self,
                 "Samples Will Be Left Out",
                 "\n\n".join([*notices, "Start anyway?"]),
@@ -529,9 +545,13 @@ class SequencePanel(QWidget):
                 | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
-            != QMessageBox.StandardButton.Yes
-        ):
-            return
+            # An agent can take the instrument, start a run or disconnect
+            # while the question is open.
+            if (
+                reply != QMessageBox.StandardButton.Yes
+                or self._start_refused()
+            ):
+                return
 
         connection = (
             self._connection_provider()
