@@ -3,6 +3,17 @@
 Handles UART communication at 230400 baud with XON/XOFF software flow
 control (per the PalmSens comm protocol). Provides methods for sending
 commands, loading MethodSCRIPT scripts, and reading device responses.
+
+Response lines are read in blocks: ``read_response`` takes every byte the
+driver already holds in one call and hands out complete lines from its own
+buffer. Reading one byte per call, as ``serial.Serial.readline`` does, costs
+four driver calls per byte on Windows and could not keep up with a
+chronoamperometry run at 200 points per second.
+
+A script start discards what an earlier run still sends until the line has
+been quiet for a moment (``_discard_stale_input_locked``). One purge is not
+enough when flow control was holding the instrument: the purge lets it send
+again, and the lines it held would be read as the start of the new run.
 """
 
 from __future__ import annotations
@@ -25,6 +36,13 @@ PARITY = serial.PARITY_NONE
 STOPBITS = serial.STOPBITS_ONE
 COMMAND_TIMEOUT = 5.0  # seconds for idle commands
 MEASUREMENT_TIMEOUT = 120.0  # seconds during measurements
+
+# Script start, after the abort command: the wait before the first purge
+# plus one quiet period is the 0.3 s the device has always been given.
+ABORT_SETTLE_S = 0.3
+STALE_QUIET_S = 0.1  # nothing received for this long: the line is quiet
+STALE_LIMIT_S = 3.0  # stop waiting for a quiet line after this long
+_STALE_CHUNK = 4096  # bytes taken per discarding read
 
 # Device response markers
 RESPONSE_OK = "*\n"
@@ -62,6 +80,14 @@ class PicoConnection:
         self.serial_number: Optional[str] = None
         self._serial: Optional[serial.Serial] = None
         self._lock = threading.Lock()
+        # Bytes read from the port and not yet handed out as lines
+        # (see read_response). Touched only by the thread that reads.
+        self._rx = bytearray()
+        # The read timeout of commands and of read_response() without an
+        # argument. The port's own timeout is changed only when a read
+        # needs another value: pyserial reconfigures the whole port on
+        # every assignment (SetCommState on Windows).
+        self._default_timeout: float = COMMAND_TIMEOUT
         # Provenance for the agent's session log: how many scripts this
         # connection has sent and the digest of the last one.
         self.scripts_sent = 0
@@ -119,6 +145,8 @@ class PicoConnection:
         # Flush any stale data left in the serial buffer (e.g. from a
         # previous aborted measurement) before querying device identity.
         self._serial.reset_input_buffer()
+        self._rx.clear()
+        self._default_timeout = COMMAND_TIMEOUT
 
         # Query device identity
         try:
@@ -155,6 +183,7 @@ class PicoConnection:
                 logger.warning("Error closing port: %s", exc)
             finally:
                 self._serial = None
+                self._rx.clear()
                 self.firmware_version = None
                 self.serial_number = None
 
@@ -176,6 +205,10 @@ class PicoConnection:
         self._ensure_connected()
         with self._lock:
             try:
+                # Lines left over from an earlier read are not part of
+                # this command's answer.
+                self._rx.clear()
+                self._set_port_timeout_locked(self._default_timeout)
                 # Commands are terminated with LF only
                 self._serial.write(f"{cmd}\n".encode("ascii"))
                 self._serial.flush()
@@ -267,8 +300,7 @@ class PicoConnection:
                 # Abort any running script, then clear stale data
                 self._serial.write(b"Z\n")
                 self._serial.flush()
-                time.sleep(0.3)
-                self._serial.reset_input_buffer()
+                self._discard_stale_input_locked()
 
                 # Enter script-loading mode
                 self._serial.write(b"e\n")
@@ -302,41 +334,120 @@ class PicoConnection:
     def read_response(self, timeout: Optional[float] = None) -> str:
         """Read a single line from the device.
 
+        Lines come out of a buffer that is filled with everything the
+        driver holds, so a line costs a fraction of a driver call instead
+        of several per byte. A line is returned only when it is complete;
+        the start of a line that has not ended yet stays in the buffer for
+        the next call.
+
         Args:
-            timeout: Read timeout in seconds. Defaults to the serial
-                port's current timeout setting.
+            timeout: Longest silence to wait through, in seconds. Defaults
+                to the connection's command timeout (see ``set_timeout``).
 
         Returns:
-            A single response line with trailing newline stripped.
+            A single response line with trailing newline stripped, or an
+            empty string when nothing arrived within ``timeout``.
 
         Raises:
             PicoConnectionError: If not connected or a read error occurs.
         """
         self._ensure_connected()
-        # Guard the shared-port timeout swap under the lock so it cannot
-        # tear against set_timeout()/wait_until_idle(), which also mutate
-        # self._serial.timeout. The blocking readline() itself stays
-        # OUTSIDE the lock, so a GUI-thread abort()/halt() can still write
-        # while a read is in flight (the documented thread-safety promise).
-        restore_timeout = None
-        if timeout is not None:
-            with self._lock:
-                if self._serial.timeout != timeout:
-                    restore_timeout = self._serial.timeout
-                    self._serial.timeout = timeout
+        wait = self._default_timeout if timeout is None else timeout
         try:
-            raw = self._serial.readline()
-            if not raw:
-                return ""
-            return raw.decode("ascii", errors="replace").rstrip("\r\n")
+            raw = self._read_line(wait)
         except serial.SerialException as exc:
             raise PicoConnectionError(
                 f"Error reading response: {exc}"
             ) from exc
-        finally:
-            if restore_timeout is not None:
+        if not raw:
+            return ""
+        return raw.decode("ascii", errors="replace").rstrip("\r\n")
+
+    def _read_line(self, wait: float) -> Optional[bytes]:
+        """Return the next complete line without its line feed.
+
+        Returns None when the port stayed silent for ``wait`` seconds.
+        The blocking read stays OUTSIDE the lock, so a GUI-thread
+        abort()/halt() can still write while a read is in flight.
+        """
+        buffer = self._rx
+        searched = 0
+        while True:
+            end = buffer.find(b"\n", searched)
+            if end >= 0:
+                line = bytes(buffer[:end])
+                del buffer[: end + 1]
+                return line
+            searched = len(buffer)
+            port = self._serial
+            if port is None:
+                raise PicoConnectionError(
+                    "Not connected. Call connect() first."
+                )
+            if port.timeout != wait:
                 with self._lock:
-                    self._serial.timeout = restore_timeout
+                    self._set_port_timeout_locked(wait)
+            # Take what has arrived in one call; with nothing waiting,
+            # block for the first byte of the next block.
+            waiting = port.in_waiting
+            chunk = port.read(waiting if waiting > 0 else 1)
+            if not chunk:
+                return None
+            buffer += chunk
+
+    def _discard_stale_input_locked(self) -> int:
+        """Throw away what an earlier run still sends. Hold the lock.
+
+        Called at a script start, after the abort command. A run that was
+        cut off while the reader was behind leaves the receive buffer full
+        and the instrument held by flow control, with more lines waiting
+        in it. The purge is what lets the instrument send again, so those
+        lines arrive after the purge: with one purge they were read as the
+        first points of the new run. Purge, then read and discard until
+        nothing has come for ``STALE_QUIET_S``. With nothing left over
+        this takes ``ABORT_SETTLE_S``, as the single purge did.
+
+        Returns:
+            Number of bytes that arrived after the purge.
+        """
+        port = self._serial
+        time.sleep(ABORT_SETTLE_S - STALE_QUIET_S)
+        port.reset_input_buffer()
+        self._rx.clear()
+        self._set_port_timeout_locked(STALE_QUIET_S)
+        late = 0
+        deadline = time.monotonic() + STALE_LIMIT_S
+        while True:
+            chunk = port.read(_STALE_CHUNK)
+            if not chunk:
+                break
+            late += len(chunk)
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "The device was still sending %.1f s after the abort; "
+                    "starting the script anyway.",
+                    STALE_LIMIT_S,
+                )
+                break
+        if late:
+            logger.warning(
+                "Discarded %d bytes of an earlier run that arrived after "
+                "the receive buffer was cleared.",
+                late,
+            )
+        return late
+
+    def _set_port_timeout_locked(self, timeout: Optional[float]) -> None:
+        """Set the port's read timeout if it differs. Hold the lock.
+
+        Every reader states the timeout it needs before it reads, and the
+        port is touched only when that value changes. Assigning
+        ``Serial.timeout`` reconfigures the port even for an unchanged
+        value, so a swap around every line (set, read, restore) cost two
+        port reconfigurations per data point.
+        """
+        if self._serial is not None and self._serial.timeout != timeout:
+            self._serial.timeout = timeout
 
     def read_responses(
         self, timeout: Optional[float] = None
@@ -448,23 +559,21 @@ class PicoConnection:
                 ) from exc
 
     def set_timeout(self, timeout: float) -> None:
-        """Update the serial read timeout.
+        """Update the read timeout of commands and plain reads.
+
+        This is the timeout ``send_command`` and ``read_response()``
+        without an argument use. A ``read_response(timeout=...)`` call
+        waits as long as it is told and does not change this value.
 
         Args:
             timeout: New timeout in seconds.
-
-        Note:
-            Do not call this while a ``read_response`` is in flight on
-            another thread: that read restores the port's prior timeout in
-            its ``finally``, which would clobber the value set here. In
-            normal use only the engine thread reads during a measurement,
-            so this is not exercised concurrently.
         """
         self._ensure_connected()
+        self._default_timeout = timeout
         # Lock the shared-port mutation so it can't tear against a
-        # concurrent read_response() timeout swap.
+        # concurrent read_response() timeout change.
         with self._lock:
-            self._serial.timeout = timeout
+            self._set_port_timeout_locked(timeout)
 
     def _ensure_connected(self) -> None:
         """Raise if the serial port is not open."""
@@ -494,6 +603,7 @@ class PicoConnection:
                 try:
                     # Flush any residual data
                     self._serial.reset_input_buffer()
+                    self._rx.clear()
                     # Send version query — device only responds in
                     # command mode (idle), not during script execution
                     self._serial.write(b"t\n")

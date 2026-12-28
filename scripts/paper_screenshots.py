@@ -329,7 +329,7 @@ def render_main_window(
         _pump(app, lambda: bool(finished), 180.0, "CA measurement_finished")
         _settle(app, 400)
         plot = window._plot_container.nyquist
-        counts = {ch: len(xs) for ch, xs in plot._x_data.items()}
+        counts = plot.point_counts()
         if sorted(counts) != list(range(1, 17)) or set(counts.values()) != {
             CA_POINTS_PER_CHANNEL
         }:
