@@ -115,7 +115,7 @@ The technique layer holds MethodSCRIPT templates in four tiers. `_VERIFIED_TECHN
 **Acceptance Criteria:**
 - Must write CSV data at each multiplexer loop boundary during a measurement
 - Must create per-channel CSV files with the same header as the end-of-run export
-- Must keep all data up to the last loop boundary on abort or crash
+- Must keep all data up to the last loop boundary on a crash, and all points read so far when a run is stopped or ends in an error
 - Must be configurable (on/off toggle, output folder)
 - Must call fsync after each flush
 - Must keep the exact script sent to the instrument as `_script.mscr` beside auto-saved data

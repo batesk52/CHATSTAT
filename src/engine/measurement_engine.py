@@ -77,6 +77,8 @@ _EMPTY_CONFIRM_TIMEOUT = 2.0  # seconds
 
 # CA: a longer wait than this between two lines is a computer or an
 # instrument that stood still, not a reader that needs this long for a line.
+# The receive buffer holds more seconds of samples than this (2240 lines, 4 s
+# at 500 a second), so the lines that waited, read at once, take it off again.
 _LONGEST_SLOW_LINE_S = 1.0
 
 # EIS/GEIS sweep one frequency per packet, and the device holds the serial
