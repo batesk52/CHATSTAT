@@ -34,6 +34,7 @@ from src.data.electrode_presets import ElectrodePresetManager  # noqa: E402
 from src.data.models import TechniqueConfig  # noqa: E402
 from src.data.presets import Preset, PresetManager  # noqa: E402
 from src.gui.main_window import MainWindow  # noqa: E402
+from src.gui.parameter_form import left_over_notice  # noqa: E402
 from src.techniques.scripts import generate  # noqa: E402
 
 KEY = "samples_per_point"
@@ -340,6 +341,25 @@ def test_start_says_when_the_run_will_leave_samples_out(
     assert len(asked) == 1
     (config,) = window._started  # noqa: SLF001
     assert config.params["t_run"] == pytest.approx(2.05)
+
+
+@pytest.mark.parametrize(
+    ("t_run", "t_interval", "count", "words"),
+    [
+        (86400.05, 0.1, 50, "86400.05 s does not divide into t intervals of 0.1 s"),
+        (1000000.05, 0.1, 50, "1000000.05 s does not divide into"),
+        (3000.5, 1234.5675, 5, "does not divide into t intervals of 1234.5675 s"),
+    ],
+)
+def test_the_question_gives_the_times_as_entered(
+    t_run, t_interval, count, words
+) -> None:
+    """86400.05 s rounded to 86400.1 s would divide evenly."""
+    notice = left_over_notice(
+        "ca", {"t_run": t_run, "t_interval": t_interval, KEY: count}
+    )
+
+    assert words in notice
 
 
 def test_start_asks_nothing_when_every_sample_is_stored(

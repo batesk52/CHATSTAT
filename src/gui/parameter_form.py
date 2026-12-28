@@ -37,7 +37,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from src.gui.optional_number_edit import OptionalNumberEdit
+from src.gui.optional_number_edit import (
+    OptionalNumberEdit,
+    format_optional_number,
+)
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     CURRENT_RANGES,
@@ -312,9 +315,11 @@ def left_over_notice(
         return None
     points, left_over = expected
     values = {**technique_params(technique), **params}
+    t_run = format_optional_number(values["t_run"])
+    t_interval = format_optional_number(values["t_interval"])
     return (
-        f"{PARAM_LABELS['t_run'][0]} {values['t_run']:g} s does not divide "
-        f"into {PARAM_LABELS['t_interval'][0]}s of {values['t_interval']:g} s: "
+        f"{PARAM_LABELS['t_run'][0]} {t_run} s does not divide "
+        f"into {PARAM_LABELS['t_interval'][0]}s of {t_interval} s: "
         f"about {left_over} sample(s) at the end will not fill a point of "
         f"{values[SAMPLES_PER_POINT_KEY]} samples and will be left out. "
         f"Each channel will store {points} point(s)."
