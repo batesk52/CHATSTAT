@@ -116,6 +116,31 @@ def test_a_change_to_a_few_fields_leaves_the_range_mode(window) -> None:
     assert panel.get_params()["range_mode"] == "fixed"
 
 
+def test_a_preset_of_a_technique_that_is_not_offered_changes_nothing(
+    window,
+) -> None:
+    """The form that is showing belongs to another technique."""
+    window._preset_mgr.add_preset(  # noqa: SLF001
+        "old_dpv",
+        Preset(name="Old DPV", technique="dpv", params={}, channels=[7]),
+    )
+    panel = window._tech_panel  # noqa: SLF001
+    panel.set_params(
+        {**_OLD_PARAMS, "range_mode": "fixed", "samples_per_point": 50}
+    )
+    before = (panel.selected_technique(), panel.get_params())
+    wiring = window._wiring_panel.selected_pairs()  # noqa: SLF001
+
+    window._on_preset_selected("old_dpv")  # noqa: SLF001
+
+    assert (panel.selected_technique(), panel.get_params()) == before
+    assert window._wiring_panel.selected_pairs() == wiring  # noqa: SLF001
+    assert window.statusBar().currentMessage() == (
+        'Preset "Old DPV" was not applied: this version does not offer the '
+        "technique dpv."
+    )
+
+
 def test_a_technique_without_the_field_loads_as_before(window) -> None:
     window._on_preset_selected("default_cv")  # noqa: SLF001
 

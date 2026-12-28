@@ -2276,6 +2276,13 @@ class MainWindow(QMainWindow):
                 return
 
         self._tech_panel.set_technique(preset.technique)
+        if self._tech_panel.selected_technique() != preset.technique.lower():
+            # The list does not offer it; the form shows another technique.
+            self.statusBar().showMessage(
+                f'Preset "{preset.name}" was not applied: this version does '
+                f"not offer the technique {preset.technique}."
+            )
+            return
         # A preset is a whole configuration: an optional field it does
         # not name (the CA measuring share, the CA samples per point) is
         # emptied, not left as it was, and the CA range selection goes
