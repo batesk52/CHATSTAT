@@ -555,9 +555,10 @@ class MainWindow(QMainWindow):
         touch the plot tabs. Values the panel cannot show (for example a
         current range its list does not hold) are named in the status bar
         and the field keeps its old value. An optional field (the CA
-        measuring share) shows the run's value and is emptied when the run
-        has none, so it never shows a share the run did not use. Display
-        only: a failure is logged and never affects the run.
+        measuring share, the CA samples per point) shows the run's value
+        and is emptied when the run has none, so it never shows a setting
+        the run did not use. Display only: a failure is logged and never
+        affects the run.
         """
         config = self._pending_agent_config
         if config is None:
@@ -1455,9 +1456,10 @@ class MainWindow(QMainWindow):
         technique = self._tech_panel.selected_technique()
         params = self._tech_panel.get_params()
 
-        # An optional field (the CA measuring share) that holds a value
-        # which cannot be used: refuse here, in the form's words. The run
-        # must never start with the instrument's default instead.
+        # An optional field (the CA measuring share, the CA samples per
+        # point) that holds a value which cannot be used: refuse here, in
+        # the form's words. The run must never start with the setting
+        # left out instead.
         problem = self._tech_panel.param_problem()
         if problem:
             QMessageBox.warning(self, "Invalid Setting", problem)
@@ -2232,7 +2234,8 @@ class MainWindow(QMainWindow):
 
         self._tech_panel.set_technique(preset.technique)
         # A preset is a whole configuration: an optional field it does
-        # not name (the CA measuring share) is emptied, not left as it was.
+        # not name (the CA measuring share, the CA samples per point) is
+        # emptied, not left as it was.
         self._tech_panel.set_params(preset.params, complete=True)
 
         # Restore the preset's wiring into the table. A preset that names

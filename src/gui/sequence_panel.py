@@ -269,7 +269,8 @@ class SequencePanel(QWidget):
         """Name the first step whose optional setting cannot be used.
 
         A step's form may hold a measuring share that is not a number
-        greater than 0 and less than 1. Run and Save ask here first, so
+        greater than 0 and less than 1, or samples per point that its
+        t interval cannot be run with. Run and Save ask here first, so
         such a step is refused with its number and the name of the field,
         and is never run or saved with another value.
 

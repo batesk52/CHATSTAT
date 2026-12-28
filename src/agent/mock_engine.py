@@ -473,7 +473,13 @@ class MockMeasurementEngine(QObject):
     def _synth_ca(
         params: dict[str, Any], channel: int, n: int, ch_offset: float
     ) -> list[DataPoint]:
-        """Cottrell-like decaying current at fixed potential."""
+        """Cottrell-like decaying current at fixed potential.
+
+        The points are ``t_interval`` apart. That is the spacing of the
+        stored points with ``samples_per_point`` too, where the real
+        engine stores one mean for every N fast samples; the mock makes
+        the stored points directly and has no fast samples.
+        """
         e_dc = float(params.get("e_dc", 0.2))
         t_interval = max(1e-3, float(params.get("t_interval", 0.1)))
         points = []

@@ -14,14 +14,17 @@ step blocks: seed it with :meth:`set_config`, read back via
 
 A form has one row for each default parameter of the technique
 (``scripts.technique_params``) and one for each optional parameter
-(``scripts.optional_params``; only the CA measuring share so far). An
-optional row is a field that may be left empty. Empty, its key is absent
-from the parameters that are read back, so the script is unchanged.
+(``scripts.optional_params``: the CA measuring share and the CA samples
+per point). An optional row is a field that may be left empty. Empty, its
+key is absent from the parameters that are read back, so the script is
+unchanged. ``OPTIONAL_FIELDS`` says how each optional parameter is shown
+and checked; a new one needs an entry there and nothing else in the forms.
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Optional
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
@@ -29,6 +32,7 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QGridLayout,
     QLabel,
+    QLineEdit,
     QSpinBox,
     QWidget,
 )
@@ -40,9 +44,11 @@ from src.techniques.scripts import (
     EIS_CURRENT_RANGES,
     EIS_RANGE_MODES,
     RANGE_MODES,
+    SAMPLES_PER_POINT_KEY,
     optional_params,
     technique_params,
     validate_acquisition_frac,
+    validate_samples_per_point,
 )
 
 # Parameter display names and units for field labels.
@@ -81,12 +87,13 @@ PARAM_LABELS: dict[str, tuple[str, str]] = {
     "eis_range_mode": ("Range selection", ""),
     "range_mode": ("Range selection", ""),
     ACQUISITION_FRAC_KEY: ("Measuring share", ""),
+    SAMPLES_PER_POINT_KEY: ("Samples per point", ""),
 }
 
 # Help text shown when the pointer rests on a parameter's label or field.
 # Rich text, so that Qt wraps the lines. The figures for the measuring
-# share are the ones in the run_ca tool description (src/agent/tools.py);
-# keep the two in step.
+# share and for the samples per point are the ones in the run_ca tool
+# description (src/agent/tools.py); keep them in step.
 PARAM_TOOLTIPS: dict[str, str] = {
     ACQUISITION_FRAC_KEY: (
         "<qt><p>The share of each sampling interval (t interval) in which "
@@ -104,11 +111,31 @@ PARAM_TOOLTIPS: dict[str, str] = {
         "<p>Not measured: a cell with liquid, other intervals, 50 Hz "
         "mains.</p></qt>"
     ),
+    SAMPLES_PER_POINT_KEY: (
+        "<qt><p>A whole number from 2 up: the instrument takes this many "
+        "fast samples for every stored point and their mean is stored. "
+        "t interval stays the spacing of the stored points; t interval "
+        "divided by this number must be 0.002 s or more. Empty stores "
+        "every sample, as before.</p>"
+        "<p>With t interval 0.1 s and 50, each point is the mean of "
+        "100 ms: a whole number of mains cycles at both 50 Hz and 60 Hz, "
+        "so mains pickup averages out. Slow changes of the cell's own "
+        "current are not removed.</p>"
+        "<p>Measured on an EmStat Pico on 2026-12-27 with a dry "
+        "electrode: reads at 500 samples a second, averaged in 100 ms "
+        "blocks afterwards, left 0.10 nA of scatter on battery power and "
+        "0.33 nA with a laptop charger plugged in, where a default read "
+        "left 5 to 12 nA. This setting itself ran on the instrument the "
+        "same day with the electrode in liquid: over 40 s the current "
+        "moved by 1 to 2 nA where a default read moved by 18 to 21 nA."
+        "</p></qt>"
+    ),
 }
 
 # Grey text an optional field shows while it is empty.
 PARAM_PLACEHOLDERS: dict[str, str] = {
     ACQUISITION_FRAC_KEY: "instrument default (0.25)",
+    SAMPLES_PER_POINT_KEY: "off: every sample is stored",
 }
 
 # Current range options for the combo box. BOTH ladders now live in
@@ -166,6 +193,64 @@ def guess_step(value: float) -> float:
     return abs_val / 10.0
 
 
+def _share_problem(value: Any, _refusal: str) -> str:
+    """The form's sentence for a measuring share that cannot be used."""
+    return (
+        f"{PARAM_LABELS[ACQUISITION_FRAC_KEY][0]} must be a number greater "
+        f"than 0 and less than 1, for example 0.373; got {value!r}. Leave "
+        "the field empty for the instrument's default, 0.25."
+    )
+
+
+def _samples_problem(_value: Any, refusal: str) -> str:
+    """The form's sentence for samples per point that cannot be used.
+
+    The rule has several refusals, each with its own numbers (not a whole
+    number of 2 or more, too fast for the t interval, does not divide it),
+    so its own sentence is kept, with the names the form shows.
+    """
+    shown = refusal.replace(
+        SAMPLES_PER_POINT_KEY, PARAM_LABELS[SAMPLES_PER_POINT_KEY][0]
+    ).replace("t_interval", PARAM_LABELS["t_interval"][0])
+    return f"{shown} Leave the field empty to store every sample."
+
+
+@dataclass(frozen=True)
+class OptionalField:
+    """How the forms show and check one optional parameter.
+
+    Attributes:
+        validate: The rule in ``scripts`` every run is checked with again
+            when its ``TechniqueConfig`` is built: called with the
+            technique and a parameter dict, it raises ``ValueError`` for a
+            value that cannot be used.
+        problem: Turns that refusal into the form's sentence; called with
+            the value and the rule's message.
+        integer: True for a whole number (see ``OptionalNumberEdit``).
+        reads: Other parameters of the same form that the rule reads.
+            The field's red border follows them too.
+    """
+
+    validate: Callable[[str, Any], Any]
+    problem: Callable[[Any, str], str]
+    integer: bool = False
+    reads: tuple[str, ...] = ()
+
+
+# One entry for every name ``scripts.optional_params`` can return.
+OPTIONAL_FIELDS: dict[str, OptionalField] = {
+    ACQUISITION_FRAC_KEY: OptionalField(
+        validate=validate_acquisition_frac, problem=_share_problem
+    ),
+    SAMPLES_PER_POINT_KEY: OptionalField(
+        validate=validate_samples_per_point,
+        problem=_samples_problem,
+        integer=True,
+        reads=("t_interval",),
+    ),
+}
+
+
 def optional_param_problem(
     technique: str, params: Mapping[str, Any]
 ) -> Optional[str]:
@@ -173,31 +258,31 @@ def optional_param_problem(
 
     The window calls this before it starts a run, saves a preset, or runs
     or saves a sequence, so a value that cannot be used is refused there
-    with the name the person sees on the form. The rule itself is
-    ``scripts.validate_acquisition_frac``, the one every run is checked
-    with again when its ``TechniqueConfig`` is built.
+    with the name the person sees on the form. The rule itself is the one
+    in ``scripts`` (``OPTIONAL_FIELDS[name].validate``), which every run
+    is checked with again when its ``TechniqueConfig`` is built.
 
     Args:
         technique: Technique identifier (any case).
         params: The parameters read from a form, a preset or a step.
 
     Returns:
-        One sentence, or ``None`` when no optional parameter of this
-        technique is wrong. A technique without the parameter gives
-        ``None`` here; a key it does not accept is refused where the run
-        is built, as before.
+        One or two sentences about the first optional parameter that is
+        wrong, or ``None`` when none of this technique is. A technique
+        without the parameter gives ``None`` here; a key it does not
+        accept is refused where the run is built, as before.
     """
-    name = ACQUISITION_FRAC_KEY
-    if name not in optional_params(technique) or name not in params:
-        return None
-    try:
-        validate_acquisition_frac(technique, {name: params[name]})
-    except ValueError:
-        return (
-            f"{PARAM_LABELS[name][0]} must be a number greater than 0 and "
-            f"less than 1, for example 0.373; got {params[name]!r}. Leave "
-            "the field empty for the instrument's default, 0.25."
-        )
+    for name in optional_params(technique):
+        if name not in params:
+            continue
+        field = OPTIONAL_FIELDS[name]
+        checked = {
+            key: params[key] for key in (name, *field.reads) if key in params
+        }
+        try:
+            field.validate(technique, checked)
+        except ValueError as exc:
+            return field.problem(params[name], str(exc))
     return None
 
 
@@ -236,8 +321,56 @@ def make_param_label(name: str) -> QLabel:
     return label
 
 
+def _when_changed(widget: QWidget, slot: Callable[[], None]) -> None:
+    """Call *slot* whenever the value of a parameter widget changes."""
+    if isinstance(widget, (QDoubleSpinBox, QSpinBox)):
+        widget.valueChanged.connect(slot)
+    elif isinstance(widget, QComboBox):
+        widget.currentIndexChanged.connect(slot)
+    elif isinstance(widget, QLineEdit):
+        widget.textChanged.connect(slot)
+
+
+def _create_optional_widget(
+    name: str,
+    default: Any,
+    on_change,
+    technique: str | None,
+    siblings: Optional[Mapping[str, QWidget]],
+) -> OptionalNumberEdit:
+    """Create the field of an optional parameter (see ``OPTIONAL_FIELDS``).
+
+    The red border follows the same rule as the refusal at Start. A rule
+    that reads other parameters gets them from ``siblings``, the form's
+    own widgets, and the border is set again when one of them changes.
+    """
+    field = OPTIONAL_FIELDS[name]
+    others = siblings if siblings is not None else {}
+
+    def check(value: Any) -> Optional[str]:
+        params = {name: value}
+        for other in field.reads:
+            if other in others:
+                params[other] = read_param_widget(other, others[other])
+        return optional_param_problem(technique or "", params)
+
+    edit = OptionalNumberEdit(check=check, integer=field.integer)
+    edit.setPlaceholderText(PARAM_PLACEHOLDERS.get(name, ""))
+    edit.setToolTip(PARAM_TOOLTIPS.get(name, ""))
+    edit.set_value(default)
+    edit.textChanged.connect(lambda: on_change())
+    for other in field.reads:
+        if other in others:
+            _when_changed(others[other], edit.refresh)
+    return edit
+
+
 def create_param_widget(
-    name: str, default: Any, on_change, technique: str | None = None
+    name: str,
+    default: Any,
+    on_change,
+    technique: str | None = None,
+    siblings: Optional[Mapping[str, QWidget]] = None,
 ) -> QWidget:
     """Create the appropriate input widget for a single parameter.
 
@@ -250,6 +383,10 @@ def create_param_widget(
         on_change: Zero-arg callable fired whenever the value changes.
         technique: Technique key, used to pick the valid current-range
             ladder for the ``cr`` combo (EIS uses mode-3 ranges).
+        siblings: The form's widgets made so far, by parameter name. An
+            optional field whose rule reads another parameter (the
+            samples per point read the t interval) looks it up here; the
+            rows of the default parameters come first, so it is there.
 
     Returns:
         A ``QComboBox`` (``cr`` / ``bw_hz`` / the range modes),
@@ -257,17 +394,10 @@ def create_param_widget(
         parameter, an ``OptionalNumberEdit`` (empty when ``default`` is
         ``None``).
     """
-    if name == ACQUISITION_FRAC_KEY:
-        edit = OptionalNumberEdit(
-            check=lambda value: optional_param_problem(
-                technique or "", {name: value}
-            )
+    if name in OPTIONAL_FIELDS:
+        return _create_optional_widget(
+            name, default, on_change, technique, siblings
         )
-        edit.setPlaceholderText(PARAM_PLACEHOLDERS.get(name, ""))
-        edit.setToolTip(PARAM_TOOLTIPS.get(name, ""))
-        edit.set_value(default)
-        edit.textChanged.connect(lambda: on_change())
-        return edit
 
     if name == "cr":
         combo = QComboBox()
@@ -422,7 +552,11 @@ class ParameterForm(QWidget):
         for row, (name, value) in enumerate(rows):
             self._grid.addWidget(make_param_label(name), row, 0)
             widget = create_param_widget(
-                name, value, self.params_changed.emit, self._technique
+                name,
+                value,
+                self.params_changed.emit,
+                self._technique,
+                self._widgets,
             )
             self._grid.addWidget(widget, row, 1)
             self._widgets[name] = widget

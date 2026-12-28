@@ -43,7 +43,11 @@ from src.data.models import (
     TechniqueConfig,
     visit_metadata,
 )
-from src.techniques.scripts import generate
+from src.techniques.scripts import (
+    generate,
+    sample_interval,
+    validate_samples_per_point,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,62 @@ def _eis_data_read_timeout(freq_end: float) -> float:
     return min(_EIS_READ_TIMEOUT_MAX, max(MEASUREMENT_TIMEOUT, scaled))
 
 
+# One sample waiting to be averaged into a stored point:
+# (time, values, overload, range index, status bits).
+_Sample = tuple[float, dict[str, float], bool, Optional[int], Optional[int]]
+
+
+def _averaged_point(
+    samples: list[_Sample], channel: int, timestamp: float
+) -> DataPoint:
+    """Combine several samples into the one data point that is stored.
+
+    Used for a multiplexed channel visit (``ca_alt_mux`` with
+    ``samples_per_visit`` above 1) and for a CA point with
+    ``samples_per_point``.
+
+    * Every variable is the mean of its values. A sample that lacks a
+      variable (a damaged line) is left out of that variable's mean.
+    * ``overload`` is true if any sample was overloaded, although the mean
+      itself may lie inside the range.
+    * ``current_range`` and ``current_status`` come from
+      :func:`src.data.models.visit_metadata`: the range index when every
+      sample was measured on the same range and None otherwise (None also
+      when the instrument sent none); the status bits of all samples
+      combined with a bitwise or, None when no sample carried any. A late
+      ("timing not met") or overloaded sample therefore stays visible on
+      the stored point.
+
+    Args:
+        samples: The samples, in the order they arrived; not empty.
+        channel: 1-indexed channel of the point.
+        timestamp: Time of the point in seconds. The caller decides it:
+            the mean arrival time for a channel visit, a counted time for
+            a CA point.
+    """
+    names = list(samples[0][1])
+    for entry in samples[1:]:
+        for name in entry[1]:
+            if name not in names:
+                names.append(name)
+    means: dict[str, float] = {}
+    for name in names:
+        present = [entry[1][name] for entry in samples if name in entry[1]]
+        means[name] = sum(present) / len(present)
+    point_range, point_status = visit_metadata(
+        [entry[3] for entry in samples],
+        [entry[4] for entry in samples],
+    )
+    return DataPoint(
+        timestamp=timestamp,
+        channel=channel,
+        variables=means,
+        overload=any(entry[2] for entry in samples),
+        current_range=point_range,
+        current_status=point_status,
+    )
+
+
 class MeasurementEngine(QThread):
     """Background QThread that executes electrochemical measurements.
 
@@ -121,8 +181,11 @@ class MeasurementEngine(QThread):
     exclusively through Qt signals.
 
     Signals:
-        data_point_ready(DataPoint): Emitted for every decoded data
-            packet.  Connect to a plot widget for live updates.
+        data_point_ready(DataPoint): Emitted for every stored data point:
+            one per decoded packet, or one per averaged group of packets
+            (a ``ca_alt_mux`` channel visit, a CA block of
+            ``samples_per_point``).  Connect to a plot widget for live
+            updates.
         measurement_started(str): Emitted once the script is sent to
             the device.  Payload is the technique name.
         measurement_finished(MeasurementResult): Emitted on normal
@@ -151,6 +214,9 @@ class MeasurementEngine(QThread):
         self._config: Optional[TechniqueConfig] = None
         self._abort_requested: bool = False
         self._halted: bool = False
+        # How often resume() was called. The read loop compares it with
+        # the number it last saw, to learn that a pause has ended.
+        self._resume_count: int = 0
         self.result: Optional[MeasurementResult] = None
         self._writer: Optional[IncrementalCSVWriter] = None
         self._last_flush_index: int = 0
@@ -229,6 +295,7 @@ class MeasurementEngine(QThread):
         Safe to call from any thread.
         """
         self._halted = False
+        self._resume_count += 1
         if self._connection is not None and self._connection.is_connected:
             try:
                 self._connection.resume()
@@ -389,6 +456,15 @@ class MeasurementEngine(QThread):
         measurement_start_time = time.monotonic()
         parser = PacketParser()
         n_scans = int(params.get("n_scans", 1))
+        # CA with samples_per_point = N: the script gives the instrument
+        # the interval t_interval / N, so N samples arrive for every point
+        # that is stored, and the mean of each N is stored. None when the
+        # key is absent: every sample is then stored as it comes, and none
+        # of the averaging below runs. generate() has checked the value.
+        samples_per_point = validate_samples_per_point(technique, params)
+        sample_dt = (
+            sample_interval(technique, params) if samples_per_point else 0.0
+        )
         round_num = 0
 
         while not self._abort_requested:
@@ -447,15 +523,15 @@ class MeasurementEngine(QThread):
                 1, int(params.get("samples_per_visit", 1))
             )
             # Each entry: (time, values, overload, range index, status bits).
-            avg_buffer: list[
-                tuple[
-                    float,
-                    dict[str, float],
-                    bool,
-                    Optional[int],
-                    Optional[int],
-                ]
-            ] = []
+            # Also holds the samples of a CA block (samples_per_point); a
+            # new round starts with an empty one.
+            avg_buffer: list[_Sample] = []
+            # CA with samples_per_point: the time the first sample of the
+            # channel's run arrived, and how many points of that run are
+            # stored. Both start again with every channel and every round.
+            block_t0: Optional[float] = None
+            blocks_stored = 0
+            resumes_seen = self._resume_count
             consecutive_empty = 0
             # Per-read timeout while expecting data. For EIS/GEIS this is
             # scaled to the lowest swept frequency, because the device stays
@@ -483,6 +559,10 @@ class MeasurementEngine(QThread):
                 try:
                     line = connection.read_response(timeout=read_timeout)
                 except PicoConnectionError as exc:
+                    if samples_per_point is not None:
+                        self._drop_unfinished_block(
+                            avg_buffer, samples_per_point, current_channel
+                        )
                     self._ensure_cell_off()
                     self.measurement_error.emit(
                         f"Serial read error: {exc}"
@@ -520,6 +600,10 @@ class MeasurementEngine(QThread):
                 if line.startswith(_ERROR_PREFIX):
                     error_msg = f"Device error: {line}"
                     logger.error(error_msg)
+                    if samples_per_point is not None:
+                        self._drop_unfinished_block(
+                            avg_buffer, samples_per_point, current_channel
+                        )
                     self._ensure_cell_off()
                     self.measurement_error.emit(error_msg)
                     return
@@ -560,7 +644,9 @@ class MeasurementEngine(QThread):
                     current_status = result.current_status
                     # ca_alt_mux with samples_per_visit > 1: buffer the
                     # N packets per visit and emit a single averaged
-                    # DataPoint on END_LOOP. Otherwise emit immediately.
+                    # DataPoint on END_LOOP. CA with samples_per_point:
+                    # emit one for every N packets. Otherwise emit
+                    # immediately.
                     if (
                         technique == "ca_alt_mux"
                         and samples_per_visit > 1
@@ -574,6 +660,52 @@ class MeasurementEngine(QThread):
                                 current_status,
                             )
                         )
+                    elif samples_per_point is not None:
+                        # CA with samples_per_point: one stored point
+                        # for every N samples. Its time is counted, not
+                        # taken from the arrival of the lines, which come
+                        # in bursts at these rates: the time the first
+                        # sample of this channel's run arrived (where a
+                        # run without the setting has its first point),
+                        # plus the sample intervals up to the block's
+                        # last sample. Stored points are so exactly
+                        # t_interval apart.
+                        if self._resume_count != resumes_seen:
+                            # Halt and Resume: the samples from before
+                            # the pause do not go into one mean with
+                            # this one, and the count of time starts
+                            # again here, so the pause shows in the
+                            # stored times as it does in a plain run.
+                            resumes_seen = self._resume_count
+                            self._drop_unfinished_block(
+                                avg_buffer, samples_per_point, current_channel
+                            )
+                            block_t0 = None
+                            blocks_stored = 0
+                        if block_t0 is None:
+                            block_t0 = elapsed
+                        avg_buffer.append(
+                            (
+                                elapsed,
+                                values,
+                                overload,
+                                current_range,
+                                current_status,
+                            )
+                        )
+                        if len(avg_buffer) >= samples_per_point:
+                            blocks_stored += 1
+                            last_sample = (
+                                blocks_stored * samples_per_point - 1
+                            )
+                            data_point = _averaged_point(
+                                avg_buffer,
+                                current_channel,
+                                block_t0 + last_sample * sample_dt,
+                            )
+                            self.result.add_point(data_point)
+                            self.data_point_ready.emit(data_point)
+                            avg_buffer.clear()
                     else:
                         data_point = DataPoint(
                             timestamp=elapsed,
@@ -606,36 +738,27 @@ class MeasurementEngine(QThread):
                         pass  # compact loop marker, ignore
 
                     elif result == LoopMarker.END_LOOP:
-                        # Flush per-visit averaging buffer (ca_alt_mux
-                        # with samples_per_visit > 1). One averaged
-                        # DataPoint per channel visit.
-                        if avg_buffer:
+                        if samples_per_point is not None:
+                            # CA with samples_per_point: the channel's
+                            # run is over. Samples that do not fill a
+                            # block are dropped, never stored as a short
+                            # one, and the next channel counts from its
+                            # own first sample.
+                            self._drop_unfinished_block(
+                                avg_buffer, samples_per_point, current_channel
+                            )
+                            block_t0 = None
+                            blocks_stored = 0
+                        elif avg_buffer:
+                            # Flush per-visit averaging buffer (ca_alt_mux
+                            # with samples_per_visit > 1). One averaged
+                            # DataPoint per channel visit, at the mean
+                            # arrival time of its samples.
                             ts_mean = sum(
                                 entry[0] for entry in avg_buffer
                             ) / len(avg_buffer)
-                            keys = avg_buffer[0][1].keys()
-                            vmean = {
-                                k: sum(entry[1][k] for entry in avg_buffer)
-                                / len(avg_buffer)
-                                for k in keys
-                            }
-                            # Any railed sample in the visit marks the averaged
-                            # point overloaded (conservative; the average itself
-                            # may sit inside range).
-                            any_overload = any(
-                                entry[2] for entry in avg_buffer
-                            )
-                            visit_range, visit_status = visit_metadata(
-                                [entry[3] for entry in avg_buffer],
-                                [entry[4] for entry in avg_buffer],
-                            )
-                            data_point = DataPoint(
-                                timestamp=ts_mean,
-                                channel=current_channel,
-                                variables=vmean,
-                                overload=any_overload,
-                                current_range=visit_range,
-                                current_status=visit_status,
+                            data_point = _averaged_point(
+                                avg_buffer, current_channel, ts_mean
                             )
                             self.result.add_point(data_point)
                             self.data_point_ready.emit(data_point)
@@ -699,6 +822,14 @@ class MeasurementEngine(QThread):
                     elif result == LoopMarker.BEGIN:
                         pass
 
+            # The round ended inside a block (an abort, a cut-off run,
+            # an instrument that sent no end-of-loop marker): the samples
+            # that do not fill the block are dropped.
+            if samples_per_point is not None:
+                self._drop_unfinished_block(
+                    avg_buffer, samples_per_point, current_channel
+                )
+
             round_num += 1
             logger.info(
                 "Round %d complete: %d points total.",
@@ -759,6 +890,34 @@ class MeasurementEngine(QThread):
             logger.warning(
                 "Best-effort cell-off after error failed: %s", exc
             )
+
+    @staticmethod
+    def _drop_unfinished_block(
+        samples: list[_Sample], block_size: int, channel: int
+    ) -> None:
+        """Drop the samples of a CA block that was not filled, and log it.
+
+        A CA run with ``samples_per_point`` stores a point only for a full
+        block. What is left when a channel's run or a round ends (a run
+        that was aborted or cut off), or when the run was halted and
+        resumed, is never stored as a short block: its mean would cover
+        another stretch of time than every other point.
+
+        Args:
+            samples: The buffer of waiting samples; emptied here.
+            block_size: Samples in a full block (``samples_per_point``).
+            channel: 1-indexed channel the samples belong to.
+        """
+        if not samples:
+            return
+        logger.info(
+            "Channel %d: dropped %d sample(s) that did not fill a block "
+            "of %d (samples_per_point).",
+            channel,
+            len(samples),
+            block_size,
+        )
+        samples.clear()
 
     def _flush_auto_save(self) -> None:
         """Flush new data points to the incremental writer."""

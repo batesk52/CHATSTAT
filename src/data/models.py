@@ -15,8 +15,10 @@ from typing import Any, Optional
 
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
+    SAMPLES_PER_POINT_KEY,
     validate_acquisition_frac,
     validate_range_mode,
+    validate_samples_per_point,
 )
 
 #: A MethodSCRIPT current-range token: integer mantissa plus an optional
@@ -197,6 +199,16 @@ class TechniqueConfig:
         if frac is not None and self.params[ACQUISITION_FRAC_KEY] != frac:
             self.params = {**self.params, ACQUISITION_FRAC_KEY: frac}
 
+        # The same for the number of samples averaged into one stored
+        # point: refused here when it or its t_interval cannot be run, and
+        # kept as an integer (50, not 50.0) so the saved parameters read
+        # as the setting that was made.
+        count = validate_samples_per_point(self.technique, self.params)
+        if count is not None and not isinstance(
+            self.params[SAMPLES_PER_POINT_KEY], int
+        ):
+            self.params = {**self.params, SAMPLES_PER_POINT_KEY: count}
+
         if self.electrode_config_mode not in ELECTRODE_CONFIG_MODES:
             raise ValueError(
                 "electrode_config_mode must be one of "
@@ -284,12 +296,14 @@ class DataPoint:
         current_range: Index of the current range the instrument
             measured this sample's current on, as it sent it (for the
             EmStat Pico see ``src.comms.reading_metadata``). None when
-            the instrument sent none, and for an averaged channel visit
-            whose samples were not all on one range.
+            the instrument sent none, and for a point averaged from
+            several samples (a multiplexed channel visit, or a CA point
+            with ``samples_per_point``) that were not all on one range.
         current_status: Status bits the instrument sent with this
             sample's current (1 timing not met, 2 overload, 4 underload,
-            8 overload warning; 0 OK). None when it sent none. For an
-            averaged channel visit, the bits of all its samples combined.
+            8 overload warning; 0 OK). None when it sent none. For a
+            point averaged from several samples, the bits of all of them
+            combined.
     """
 
     timestamp: Optional[float]
@@ -319,10 +333,12 @@ def visit_metadata(
     """Combine the metadata of the samples averaged into one data point.
 
     A multiplexed channel visit can average several samples into one
-    point. One point can carry only one range, so a visit whose samples
-    were not all on the same range gets None: no single index would be
-    true for it. The status bits of all samples are combined, so a flag on
-    any sample stays visible.
+    point, and so can a CA point with ``samples_per_point``. One point can
+    carry only one range, so a point whose samples were not all on the
+    same range gets None: no single index would be true for it. The
+    status bits of all samples are combined (bitwise or), so a flag on any
+    sample, such as "timing not met" or an overload, stays visible on the
+    stored point.
 
     Args:
         ranges: Range index of each sample (None where none was sent).
