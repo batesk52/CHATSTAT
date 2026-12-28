@@ -96,11 +96,16 @@ VAR_TYPES: dict[str, str] = {
     "jd": "misc_generic_4",
 }
 
-# Status bit masks (metadata after comma in variable field)
+# Status bit masks (metadata after comma in variable field). MethodSCRIPT
+# manual v1.8, Table 4: status is one hexadecimal character of these bits.
 STATUS_OK = 0x0000
+STATUS_TIMING_NOT_MET = 0x0001
 STATUS_OVERLOAD = 0x0002
 STATUS_UNDERLOAD = 0x0004
 STATUS_OVERLOAD_WARNING = 0x0008
+
+# Variable type code of the measured WE current (VT_CURRENT).
+CURRENT_VAR_TYPE = "ba"
 
 # Offset for signed 28-bit decoding
 _OFFSET_28BIT = 2**27  # 134217728
@@ -168,6 +173,33 @@ class ParsedPacket:
             v.status is not None and bool(v.status & STATUS_OVERLOAD)
             for v in self.variables
         )
+
+    def _measured_current(self) -> Optional[ParsedVariable]:
+        """Return the measured-current variable (``ba``), if any."""
+        for variable in self.variables:
+            if variable.var_type == CURRENT_VAR_TYPE:
+                return variable
+        return None
+
+    @property
+    def current_status(self) -> Optional[int]:
+        """Status bits sent with the measured current, or None.
+
+        None means the packet has no measured current or the instrument
+        sent no status with it; 0 means the instrument said OK.
+        """
+        variable = self._measured_current()
+        return variable.status if variable is not None else None
+
+    @property
+    def current_range(self) -> Optional[int]:
+        """Range index sent with the measured current, or None.
+
+        The index is instrument-specific; see
+        :data:`src.comms.reading_metadata.EMSTAT_PICO_RANGES`.
+        """
+        variable = self._measured_current()
+        return variable.current_range if variable is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +342,10 @@ class PacketParser:
             ``<type:2><hex:7><prefix:1>[,<metadata>...]``
 
         Metadata fields (after commas) may include status bits and
-        current range information.
+        current range information. Each field is one ID character and a
+        hexadecimal value (manual v1.8, Table 4): ID 1 is the status (one
+        character), ID 2 the range index (two characters), ID 4 a noise
+        level (one character, not kept).
         """
         # Split off metadata (comma-separated fields after main value)
         parts = var_str.split(",")

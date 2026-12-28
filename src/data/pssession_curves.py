@@ -8,7 +8,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from src.data.models import MeasurementResult, default_re_ce_channel
+from src.comms.reading_metadata import (
+    pstrace_range_code,
+    pstrace_status_code,
+)
+from src.data.models import (
+    DataPoint,
+    MeasurementResult,
+    default_re_ce_channel,
+)
 from src.data.pssession_exporter import (
     UNIT_MICRO_AMPERE,
     UNIT_MICRO_COULOMB,
@@ -135,6 +143,7 @@ def build_curves_measurement(
             ch_data = result.channel_data(ch)
             all_potentials = ch_data.values("set_potential")
             all_currents = ch_data.values("current")
+            all_current_points = _current_points(ch_data.data_points)
             all_timestamps = ch_data.timestamps()
             ch_desc = f"channel{ch}"
 
@@ -143,6 +152,7 @@ def build_curves_measurement(
                 end = start + pts_per_scan
                 pot_slice = all_potentials[start:end]
                 cur_slice = all_currents[start:end]
+                cur_points = all_current_points[start:end]
                 time_slice = all_timestamps[start:end]
 
                 # Convert current to µA
@@ -194,12 +204,12 @@ def build_curves_measurement(
                             "PalmSens.Data.CurrentReading"
                         ),
                         "Unit": UNIT_MICRO_AMPERE,
-                        "DataValues": [
-                            {"V": v, "C": 3, "S": 0}
-                            for v in cur_ua
-                        ],
+                        "DataValues": _current_readings(
+                            cur_ua, cur_points
+                        ),
                     },
                 }
+                curve.update(_reading_metadata_fields(cur_points))
                 curves.append(curve)
 
                 # DataSet arrays: pot, cur, charge per scan per ch
@@ -224,10 +234,7 @@ def build_curves_measurement(
                         "PalmSens.Data.CurrentReading"
                     ),
                     "Unit": UNIT_MICRO_AMPERE,
-                    "DataValues": [
-                        {"V": v, "C": 3, "S": 0}
-                        for v in cur_ua
-                    ],
+                    "DataValues": _current_readings(cur_ua, cur_points),
                 }
                 chg_arr: dict[str, Any] = {
                     "Type": "PalmSens.Data.DataArrayCharge",
@@ -272,6 +279,7 @@ def build_curves_measurement(
             ch_data = result.channel_data(ch)
             raw_times = ch_data.timestamps()
             currents = ch_data.values("current")
+            cur_points = _current_points(ch_data.data_points)
             potentials = ch_data.values("set_potential")
             ch_desc = f"channel{ch}"
 
@@ -329,12 +337,10 @@ def build_curves_measurement(
                         "PalmSens.Data.CurrentReading"
                     ),
                     "Unit": UNIT_MICRO_AMPERE,
-                    "DataValues": [
-                        {"V": v, "C": 3, "S": 0}
-                        for v in cur_ua
-                    ],
+                    "DataValues": _current_readings(cur_ua, cur_points),
                 },
             }
+            curve.update(_reading_metadata_fields(cur_points))
             curves.append(curve)
 
             # DataSet arrays: pot, cur, charge per channel
@@ -356,9 +362,7 @@ def build_curves_measurement(
                 "Description": ch_desc,
                 "DataValueType": "PalmSens.Data.CurrentReading",
                 "Unit": UNIT_MICRO_AMPERE,
-                "DataValues": [
-                    {"V": v, "C": 3, "S": 0} for v in cur_ua
-                ],
+                "DataValues": _current_readings(cur_ua, cur_points),
             }
             chg_arr = {
                 "Type": "PalmSens.Data.DataArrayCharge",
@@ -405,6 +409,69 @@ def build_curves_measurement(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _current_points(points: list[DataPoint]) -> list[DataPoint]:
+    """Return the points that carry a current, in acquisition order.
+
+    The same filter as ``ChannelData.values("current")``, so the list lines
+    up with the current values one to one.
+    """
+    return [dp for dp in points if "current" in dp.variables]
+
+
+def _current_readings(
+    cur_ua: list[float], points: list[DataPoint]
+) -> list[dict[str, Any]]:
+    """Build the current readings of one curve.
+
+    ``C`` and ``S`` are the range and the status in PSTrace's codes (see
+    ``src.comms.reading_metadata``): its own range number and one status
+    per reading. A point whose range the instrument did not send keeps the
+    value ChatStat always wrote (3), and no status means OK (0), so a
+    result without metadata gives the same file as before.
+
+    Args:
+        cur_ua: Currents in microamperes.
+        points: The data point behind each current, same order.
+
+    Returns:
+        One ``{"V", "C", "S"}`` dict per current.
+    """
+    readings: list[dict[str, Any]] = []
+    for idx, value in enumerate(cur_ua):
+        dp = points[idx] if idx < len(points) else None
+        readings.append(
+            {
+                "V": value,
+                "C": pstrace_range_code(
+                    getattr(dp, "current_range", None)
+                ),
+                "S": pstrace_status_code(
+                    getattr(dp, "current_status", None)
+                ),
+            }
+        )
+    return readings
+
+
+def _reading_metadata_fields(points: list[DataPoint]) -> dict[str, Any]:
+    """Return the curve fields that hold the instrument's own metadata.
+
+    ``CurrentRangeIds`` and ``CurrentStatusBits`` give, point by point, the
+    range index and the status bits exactly as the instrument sent them
+    (null where it sent none). They are ChatStat's own fields, like
+    ``MUXChannel``; PSTrace does not read them. They are left out when no
+    point of the curve has metadata.
+    """
+    ranges = [getattr(dp, "current_range", None) for dp in points]
+    statuses = [getattr(dp, "current_status", None) for dp in points]
+    if all(r is None for r in ranges) and all(s is None for s in statuses):
+        return {}
+    return {
+        "CurrentRangeIds": ranges,
+        "CurrentStatusBits": statuses,
+    }
 
 
 def _trapezoidal_charge(

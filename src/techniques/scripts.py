@@ -167,6 +167,54 @@ CURRENT_RANGES: list[str] = [
 # falls. Default is "static" (first entry). See `_preamble_eis`.
 EIS_RANGE_MODES: list[str] = ["static", "auto"]
 
+# Current-range modes of chronoamperometry (GUI dropdown + agent tool enum),
+# the ``range_mode`` parameter. "auto" (first entry, the default) is what
+# every low-speed technique has always done: start on `cr` and autorange
+# between 100 nA and `cr`. "fixed" holds the range that `cr` selects for the
+# whole measurement, so no range switch can put a step in the trace. See
+# `_preamble`.
+RANGE_MODES: list[str] = ["auto", "fixed"]
+
+#: Techniques that offer ``range_mode``. Only these accept "fixed"; the
+#: other low-speed techniques share the preamble but have not been run with
+#: a fixed range.
+RANGE_MODE_TECHNIQUES = ("ca",)
+
+
+def validate_range_mode(technique: str, params: Any) -> str:
+    """Check the ``range_mode`` parameter and return the mode in effect.
+
+    Called where every run is built (``TechniqueConfig``) and again by
+    :func:`generate`, so a wrong value is refused before any script exists
+    and never falls back to autoranging without saying so.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The technique parameters; a missing key means "auto".
+
+    Returns:
+        ``"auto"`` or ``"fixed"``.
+
+    Raises:
+        ValueError: If the value is not in :data:`RANGE_MODES`, or is
+            "fixed" for a technique outside
+            :data:`RANGE_MODE_TECHNIQUES`.
+    """
+    if not isinstance(params, dict) or "range_mode" not in params:
+        return "auto"
+    mode = params["range_mode"]
+    if not isinstance(mode, str) or mode not in RANGE_MODES:
+        raise ValueError(
+            f"range_mode must be one of {RANGE_MODES}; got {mode!r}"
+        )
+    if mode == "fixed" and str(technique).lower() not in RANGE_MODE_TECHNIQUES:
+        raise ValueError(
+            "range_mode 'fixed' is offered for "
+            f"{list(RANGE_MODE_TECHNIQUES)} only; got technique "
+            f"{technique!r}"
+        )
+    return mode
+
 
 def next_larger_eis_range(cr: str) -> str | None:
     """Return the next-larger EIS current range above ``cr``, or None.
@@ -322,6 +370,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "t_interval": 0.1,
         "cr": "100u",
         "bw_hz": 400,
+        "range_mode": "auto",
     },
     "fca": {
         "t_eq": 0.0,
@@ -433,6 +482,25 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     setting without code edits. Mode-3 preambles (``_preamble_eis``
     and ``_preamble_galvano``) remain hardcoded at 200 kHz for
     control-loop stability and must NOT use this parameter.
+
+    ``range_mode`` (:data:`RANGE_MODES`) picks the current-range policy:
+
+    * ``"auto"`` (the default, and what a missing key means) -- start on
+      the range ``cr`` selects and autorange between 100 nA and ``cr``
+      (``set_autoranging 100n {cr}``). The lines are exactly the ones
+      this preamble has always written.
+    * ``"fixed"`` -- hold that range for the whole measurement
+      (``set_autoranging {cr} {cr}``; equal minimum and maximum disable
+      autoranging, MethodSCRIPT manual v1.8 section 14.13.5). It differs
+      from "auto" in that one argument only, so a comparison of the two
+      changes one thing. A current above the range then overloads instead
+      of moving to a larger range.
+
+    The manual marks ``set_cr`` and the two-argument ``set_autoranging``
+    as deprecated but supported (it gives ``set_range ba`` and
+    ``set_autoranging ba`` as the newer forms). They are kept here so the
+    default script stays byte for byte what has been run on the
+    instrument.
     """
     lines: list[str] = []
     lines.append("e")
@@ -447,7 +515,10 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     lines.append(f"set_max_bandwidth {bw}")
     lines.append("set_pot_range -1 1")
     lines.append(f"set_cr {cr}")
-    lines.append(f"set_autoranging 100n {cr}")
+    if params.get("range_mode", "auto") == "fixed":
+        lines.append(f"set_autoranging {cr} {cr}")
+    else:
+        lines.append(f"set_autoranging 100n {cr}")
     lines.append("cell_on")
     return lines
 
@@ -1133,6 +1204,7 @@ def generate(
     # Merge user params with defaults
     merged = dict(_DEFAULTS.get(technique, {}))
     merged.update(params)
+    validate_range_mode(technique, merged)
 
     # Build preamble
     if preamble_fn == _preamble_ocp:

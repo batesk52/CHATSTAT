@@ -31,6 +31,7 @@ from src.techniques.scripts import (
     CURRENT_RANGES,
     EIS_CURRENT_RANGES,
     EIS_RANGE_MODES,
+    RANGE_MODES,
     technique_params,
 )
 
@@ -68,6 +69,7 @@ PARAM_LABELS: dict[str, tuple[str, str]] = {
     "cr": ("Current range", ""),
     "bw_hz": ("Max Bandwidth", "Hz"),
     "eis_range_mode": ("Range selection", ""),
+    "range_mode": ("Range selection", ""),
 }
 
 # Current range options for the combo box. BOTH ladders now live in
@@ -141,8 +143,8 @@ def create_param_widget(
             ladder for the ``cr`` combo (EIS uses mode-3 ranges).
 
     Returns:
-        A ``QComboBox`` (``cr`` / ``bw_hz``), ``QSpinBox`` (int) or
-        ``QDoubleSpinBox`` (float).
+        A ``QComboBox`` (``cr`` / ``bw_hz`` / the range modes),
+        ``QSpinBox`` (int) or ``QDoubleSpinBox`` (float).
     """
     if name == "cr":
         combo = QComboBox()
@@ -154,9 +156,10 @@ def create_param_widget(
         combo.currentIndexChanged.connect(lambda: on_change())
         return combo
 
-    if name == "eis_range_mode":
+    if name in ("eis_range_mode", "range_mode"):
         combo = QComboBox()
-        for mode in EIS_RANGE_MODES:
+        modes = EIS_RANGE_MODES if name == "eis_range_mode" else RANGE_MODES
+        for mode in modes:
             combo.addItem(mode)
         idx = combo.findText(str(default))
         if idx >= 0:

@@ -94,6 +94,7 @@ The technique layer holds MethodSCRIPT templates in four tiers. `_VERIFIED_TECHN
 - Must provide a technique selector with parameter fields
 - Must provide a channel selector (checkboxes for channels 1-16)
 - Must provide measurement controls (start, stop/abort, halt/resume)
+- CA must offer a current-range mode (`range_mode`): `auto` (default, the script of earlier versions) or `fixed` (the range `cr` selects is held for the whole run)
 - Must show device status and measurement progress
 
 ### Req 7: Data Export
@@ -101,6 +102,7 @@ The technique layer holds MethodSCRIPT templates in four tiers. `_VERIFIED_TECHN
 **Acceptance Criteria:**
 - Must export per-channel CSV files with a header (technique, channel, timestamp, device serial, firmware, parameters, derived wiring label, RE/CE channel) and technique-ordered columns
 - Must export a .pssession file in PSTrace's format whose technique codes and method keys match files written by PSTrace (pinned by `tests/data/test_pstrace_method_keys.py`)
+- Must record, for every point whose current came with them, the current range index and the status bits the instrument sent: `current_range` and `current_status` columns in the CSV (both writers), PSTrace's range and status codes on each current reading of the .pssession plus the instrument's own values per curve (`CurrentRangeIds`, `CurrentStatusBits`). A run without them is written as before
 - Must support batch export after multichannel runs
 
 ### Req 8: Incremental Auto-Save
@@ -153,7 +155,7 @@ The technique layer holds MethodSCRIPT templates in four tiers. `_VERIFIED_TECHN
 - The chat dock drives the SAME live plots by calling the existing `MeasurementEngine` through an `EngineAdapter`; there is no separate render path
 - 26 tools: `save_memory`, `list_memories`, `read_memory` (see Req 21); `request_cell_switch` (see Req 20); `run_cv`, `run_swv`, `run_ca`, `run_eis`; `list_ports`, `connect_device`, `disconnect_device`, `device_status`, `abort_measurement`; `export_session`; the vendored analysis tools `load_session`, `analyze_cv`, `analyze_ecsa`, `analyze_ca`, `analyze_eis`, `analyze_cic`, `analyze_cp`; the native `analyze_swv`; and `save_preset`, `save_sequence`, `load_preset`, `load_sequence`
 - No raw MethodSCRIPT or serial command is exposed to the model; the current-range value is checked against the instrument's token form where every run configuration is built
-- Every run result reports how many points the instrument flagged as overloaded. EIS and SWV results add a per-channel quality block (point and bad-point counts, a verdict such as "underranged") and a suggested current range one step up the ladder; when the largest range is still bad, the result says the fault is in the cell or the wiring. CV and CA results add a ripple index. CV results add per-channel current extremes, their potentials and a line fit; an overloaded CV, CA or SWV run suggests the next current range up to `1m`, one shared ceiling, or reports `rerange_exhausted` at or above it. `analyze_ecsa` also takes `paths`, one file per scan rate, and fits per channel. A connect or disconnect by the agent updates the Connection panel and status bar
+- Every run result reports how many points the instrument flagged as overloaded. EIS and SWV results add a per-channel quality block (point and bad-point counts, a verdict such as "underranged") and a suggested current range one step up the ladder; when the largest range is still bad, the result says the fault is in the cell or the wiring. CV and CA results add a ripple index. CA results add `range_status` (per channel: the range and status of every point as runs, the ranges used, each range switch with the current step across it, status counts), and `run_ca` takes `range_mode`. CV results add per-channel current extremes, their potentials and a line fit; an overloaded CV, CA or SWV run suggests the next current range up to `1m`, one shared ceiling, or reports `rerange_exhausted` at or above it. `analyze_ecsa` also takes `paths`, one file per scan rate, and fits per channel. A connect or disconnect by the agent updates the Connection panel and status bar
 - `analyze_eis` withholds Rct and reports a lower bound when the -Z'' semicircle apex was not captured
 - Preset and sequence tools open the native file dialog in the application; writes are atomic and refuse to overwrite a file that is not a preset or sequence file
 - Qt-to-asyncio bridge: `AgentWorker` (a QThread) runs its own asyncio loop; engine completion is awaited through a thread-safe future resolved by one-shot GUI-thread slots

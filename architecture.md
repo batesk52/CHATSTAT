@@ -94,6 +94,17 @@ Embedded language-model agent.
 **Constants:**
 - `SI_PREFIXES` - prefix characters to exponents
 - `VAR_TYPES` - 2-character codes to measurement quantities
+- `STATUS_TIMING_NOT_MET`, `STATUS_OVERLOAD`, `STATUS_UNDERLOAD`, `STATUS_OVERLOAD_WARNING` - the status bits (1, 2, 4, 8) of the metadata sent with a measured value (MethodSCRIPT manual v1.8, Table 4)
+
+**Metadata:** after a variable come comma-separated fields, each one ID character and a hexadecimal value: ID 1 the status (one character), ID 2 the range index (two characters), ID 4 a noise level (not kept). `ParsedVariable` keeps `status` and `current_range` as sent, None when a field is absent. `ParsedPacket.current_status` and `ParsedPacket.current_range` read them from the measured current (`ba`) only, so an EIS packet's fields are never taken for a current's; `has_overload` is unchanged (the overload bit of any variable).
+
+#### `reading_metadata.py`
+**Purpose:** What a range index and a status mean, and their codes in a PSTrace session file
+**Key items:**
+- `EMSTAT_PICO_RANGES` - range index to `CurrentRangeInfo` (manual name, underload level, maximum, PalmSens's own range number), copied from Tables 38 (low speed, 0x00-0x0B) and 39 (high speed, 0x80-0x89); `range_info`, `range_name`
+- `status_flags(bits)` - names of the bits set; `STATUS_LEGEND` - the one-line legend the CSV header and the agent notes share
+- `pstrace_range_code(range_id)` - the session file's `C` field: PalmSens's `CurrentRanges` number minus one (read back from files PSTrace wrote for 1 uA, 100 uA, 1 mA and 5 mA; the others follow the same rule and are unchecked); an unknown index gives 3, what every point carried before
+- `pstrace_status_code(bits)` - the session file's `S` field, one status per reading (0 OK, 1 overload, 2 underload, 3 overload warning; the most serious wins; timing not met has no code there)
 
 #### `mux.py`
 **Purpose:** MUX16 channel address calculation and GPIO script generation
@@ -116,6 +127,7 @@ Embedded language-model agent.
 - `supported_techniques() -> list[str]` - the verified techniques
 - `technique_params(technique: str) -> dict` - default parameters for a technique
 - `CURRENT_RANGES`, `EIS_CURRENT_RANGES`, `EIS_RANGE_MODES` - the single source of the range ladders and EIS range modes for the GUI and the agent
+- `RANGE_MODES` (`auto`, `fixed`), `RANGE_MODE_TECHNIQUES` (`ca` only) and `validate_range_mode(technique, params)` - the CA current-range mode. `_preamble` writes `set_cr {cr}` and then `set_autoranging 100n {cr}` for `auto` (the default; a missing key means `auto`, so every earlier script is unchanged) or `set_autoranging {cr} {cr}` for `fixed` (equal minimum and maximum disable autoranging, manual v1.8 section 14.13.5). The two scripts differ in that line only. A value outside `RANGE_MODES`, or `fixed` for another technique, raises in `TechniqueConfig.__post_init__` and again in `generate`, so it is never run as `auto`. `set_cr` and the two-argument `set_autoranging` are deprecated in manual v1.8 but supported; they stay so the default script stays the one run on the instrument
 
 ### Module: `data`
 
@@ -123,15 +135,16 @@ Embedded language-model agent.
 **Purpose:** Dataclasses for measurements, channels and technique configuration
 **Key Classes:**
 - `TechniqueConfig` - technique name, parameter dict, channels, per-WE RE/CE list and its wiring label; validated in `__post_init__` (channel bounds, pairing length, current-range token form). The label (`external` / `on_board` / `manual`) is internal: `wiring_mode_for(re_ce_channels)` derives it from the table (all 15, all 16, anything else), so the GUI and the electrode setups never ask for it. Callers that pass a label with an empty list (the agent, older presets and sequence files) still get the list filled from it, unchanged
-- `DataPoint` - one measurement (elapsed time, channel, variables, overload flag)
+- `DataPoint` - one measurement (elapsed time, channel, variables, overload flag, and `current_range` and `current_status`: the range index and status bits sent with the current, None when none was sent)
+- `visit_metadata(ranges, statuses)` - the metadata of one averaged CA (MUX-Alternating) visit: its range if all samples share one, else None; the status bits of all samples combined
 - `MeasurementResult` - the data points of one run, with device metadata
 - `ChannelData` - per-channel subset of a `MeasurementResult`
 
 #### `exporters.py`
 **Purpose:** Export measurement data to CSV and .pssession formats
 **Key Classes:**
-- `CSVExporter` - per-channel CSV files with a `#` header
-- `PsSessionExporter` - UTF-16 JSON in PSTrace's .pssession format (implemented in `pssession_exporter.py`)
+- `CSVExporter` - per-channel CSV files with a `#` header. When any point of a channel carries a range or a status, two last columns follow, `current_range` and `current_status` (blank where a point has none), with a `# Reading metadata:` header line; `reading_metadata_columns`, `reading_metadata_header_lines` and `reading_metadata_cells` are shared with `IncrementalCSVWriter`, like `electrode_provenance_lines`, so the two files cannot drift. Without metadata the file is written exactly as before
+- `PsSessionExporter` - UTF-16 JSON in PSTrace's .pssession format (implemented in `pssession_exporter.py`). In `pssession_curves.py` each current reading's `C` and `S` come from the point's metadata through `pstrace_range_code` and `pstrace_status_code` (3 and 0 when unknown, the values every reading carried before), and each curve with metadata gets `CurrentRangeIds` and `CurrentStatusBits`, the instrument's own values point by point (ChatStat fields, like `MUXChannel`; PSTrace ignores them). Potential readings are unchanged
 **Interfaces:**
 - `export_csv(result: MeasurementResult, output_dir: str) -> list[str]`
 - `export_pssession(result: MeasurementResult, output_path: str) -> str`
@@ -139,7 +152,7 @@ Embedded language-model agent.
 #### `incremental_writer.py`
 **Purpose:** Crash-safe incremental CSV writing during a measurement
 **Key Classes:**
-- `IncrementalCSVWriter` - append-mode CSV writer with fsync
+- `IncrementalCSVWriter` - append-mode CSV writer with fsync. A channel's header is fixed with its first batch; when the range and status first arrive in a later batch, `_add_meta_columns` rewrites that file once (through a temporary file and `os.replace`) with the two columns and the legend line, blank on the rows already written, so no later value is dropped. If the rewrite fails, the old file stays as it was and the channel is not tried again
 **Interfaces:**
 - `start(technique, params, ...) -> str`
 - `flush_points(points: list[DataPoint]) -> int`
@@ -275,6 +288,7 @@ The concurrency model is specified in full under "Embedded Agent - Threading/Asy
 - `tools.py` - tool definitions, `ToolRegistry` and dispatch. `MEASUREMENT_TECHNIQUES` decides which `run_*` tools exist. Each `run_*` schema takes `channels`, `electrode_setup`, `re_ce_channels` and the legacy `electrode_config_mode` (described as one to leave out); none is required by the schema, and the handler refuses a request with neither `channels` nor `electrode_setup`. `build_registry(adapter, extra_tools, setups)` passes the setup provider to the run handlers and to `device_status`
 - `agent_worker.py` - `AgentWorker(QThread)`, which runs its own asyncio loop and the streaming tool-use loop
 - `ecsa_files.py` - gathers the CVs of several session files (one scan rate each) for `analyze_ecsa`: reads each file's `SCAN_RATE` from its stored method and groups the scans by the channel at the end of their names
+- `range_status.py` - `ca_range_status`, the `range_status` block of a CA result: per channel, `range_runs` and `status_runs` (`[value, consecutive points]` in time order, so every point is covered without one entry per point), `ranges_seen` (name, underload level, maximum, points), `range_switches` (index, time, the two ranges, the current before and at the switch, `step_a`; each range is compared with the last known one, so a switch across points with no range, such as an averaged visit across a switch, counts once, with `unknown_points_before`) and `status_counts`; lists are capped at 40 runs and 20 switches, with a `_truncated` flag and the full counts. A run with no metadata gets only point counts and a note not to state a range. `EngineAdapter._summarize` adds it to every CA result
 - `cv_currents.py` - per-channel current extremes, their potentials and a line fit for a CV or LSV run result, and the re-range hint for an overloaded CV or CA run: the next range up the low-speed list by value, capped at `scripts.LARGEST_SUGGESTED_RANGE` (1m, shared with SWV), else `rerange_exhausted`
 - `vendor_analysis.py` - seven analysis tools over the vendored analysis code. `analyze_cv` reports the charge storage capacity as three labelled values (`csc_total_mc_per_cm2`, `csc_cathodic_mc_per_cm2`, `csc_anodic_mc_per_cm2`) and a note defining them, and drops the single unlabelled value the vendored summary holds; an open loop adds a note that the total covers the recorded part only
 - `swv_analysis.py` - `analyze_swv`, a native square-wave peak analysis
@@ -317,7 +331,7 @@ PicoConnection.send_script() -> serial UART
      |
 Device streams data packets (P...\n lines)
      |
-PacketParser.parse_packet() -> DataPoint
+PacketParser.parse_packet() -> DataPoint (values, overload flag, current range, status)
      |
 Qt signal: data_point_ready(DataPoint)
      |

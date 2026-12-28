@@ -57,6 +57,7 @@ from src.agent.open_circuit_watch import (
     range_too_large_message,
     series_capacitance,
 )
+from src.agent.range_status import ca_range_status
 from src.agent.request_limits import (
     RequestLimits,
     check_request,
@@ -1838,4 +1839,10 @@ class EngineAdapter:
             ss = ca_steady_state(result, list(config.channels))
             summary["steady_state"] = ss["per_channel"]
             summary["steady_state_note"] = ss["note"]
+            # CA: the range and status the instrument sent with every
+            # point, so a range switch inside the hold can be seen (and
+            # told apart from the cell) without exporting the run.
+            rs = ca_range_status(result, list(config.channels))
+            summary["range_status"] = rs["per_channel"]
+            summary["range_status_note"] = rs["note"]
         return summary
