@@ -463,6 +463,7 @@ class MeasurementEngine(QThread):
                 ),
                 re_ce_channels=getattr(config, "re_ce_channels", None),
                 samples_left_out=self.result.samples_left_out,
+                samples_late=self.result.samples_late,
             )
             logger.info("Auto-save enabled: %s", auto_dir)
             script_save_path = os.path.join(auto_dir, "_script.mscr")
@@ -705,6 +706,11 @@ class MeasurementEngine(QThread):
                         last_arrival = arrived
                         elapsed = run_t0 + samples_counted * sample_dt
                         samples_counted += 1
+                        if late:
+                            counts = self.result.samples_late
+                            counts[current_channel] = (
+                                counts.get(current_channel, 0) + 1
+                            )
                     if current_channel not in logged_first_packet:
                         logged_first_packet.add(current_channel)
                         logger.debug(

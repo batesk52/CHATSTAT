@@ -408,6 +408,28 @@ def test_a_run_that_ends_in_an_error_says_it_too(
     )
 
 
+def test_the_window_says_how_many_samples_were_late(
+    window, monkeypatch, tmp_path
+) -> None:
+    lines = _stream()
+    for index in (5, 6):  # status 1: timing not met
+        lines[index] = lines[index].replace("p,10,", "p,11,")
+    note = (
+        "(2 sample(s) late: the instrument did not keep the interval, and "
+        "the times from the first one on are estimates)"
+    )
+
+    asked = _run_through_the_window(window, monkeypatch, tmp_path, lines)
+
+    assert window.statusBar().currentMessage() == (
+        f"Measurement complete: 15 points across 1 channel(s) {note}"
+    )
+    (question,) = asked
+    assert f"Measurement complete (15 points) {note}." in question
+    tabs = window._plot_tabs  # noqa: SLF001
+    assert note in tabs.tabToolTip(tabs.count() - 1)
+
+
 def test_a_full_run_reads_as_before(window, monkeypatch, tmp_path) -> None:
     _field(window).setText("5")
 

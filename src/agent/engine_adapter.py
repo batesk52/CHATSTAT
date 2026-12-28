@@ -1859,4 +1859,11 @@ class EngineAdapter:
                 }
                 if result.left_out_note:
                     summary["samples_left_out_note"] = result.left_out_note
+            # Samples the instrument took late: the times are estimates.
+            late = getattr(result, "samples_late", None)
+            if late:
+                summary["samples_late"] = {
+                    str(ch): count for ch, count in late.items()
+                }
+                summary["samples_late_note"] = result.late_note
         return summary

@@ -27,6 +27,7 @@ PyQt6 = pytest.importorskip("PyQt6")
 
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
+from src.agent.engine_adapter import EngineAdapter  # noqa: E402
 from src.data.exporters import CSVExporter, PsSessionExporter  # noqa: E402
 from src.data.models import AutoSaveConfig, TechniqueConfig  # noqa: E402
 from src.engine import measurement_engine  # noqa: E402
@@ -497,6 +498,127 @@ def test_blocks_of_samples_that_are_all_late(qapp, clock) -> None:
     assert _times(engine) == pytest.approx(
         [0.0104 * (50 * n - 1) for n in range(1, 6)], abs=1e-9
     )
+
+
+# ---------------------------------------------------------------------------
+# The number of late samples is kept, saved and reported
+# ---------------------------------------------------------------------------
+
+
+def _header(path) -> list[str]:
+    with open(path, encoding="utf-8") as handle:
+        return [ln.rstrip("\n") for ln in handle if ln.startswith("#")]
+
+
+def _late_line(count: int) -> str:
+    return (
+        f"# Samples late: {count} (timing not met; the times from the first "
+        "one on are estimates)"
+    )
+
+
+def test_the_late_samples_of_each_channel_are_counted_and_saved(
+    qapp, clock, tmp_path
+) -> None:
+    ok, late = _packet(1), _packet(2, late=True)
+    entries = [(0, "e"), *[(0.01, ln) for ln in (ok, ok, ok)], (0, "*")]
+    entries += [(0.01, ln) for ln in (ok, late, ok, late)]
+    entries += [(0, "*"), (0, "+")]
+
+    engine = _run(
+        clock,
+        entries,
+        channels=(1, 3),
+        auto_save=AutoSaveConfig(enabled=True, output_dir=str(tmp_path / "a")),
+    )
+
+    result = engine.result
+    assert result.samples_late == {3: 2}
+    assert result.late_note == (
+        "2 sample(s) late: the instrument did not keep the interval, and the "
+        "times from the first one on are estimates"
+    )
+    exported = CSVExporter().export_csv(result, str(tmp_path / "b"))
+    saved = [*(tmp_path / "a").rglob("ch*.csv"), *exported]
+    assert len(saved) == 4
+    for path in saved:
+        lines = [ln for ln in _header(path) if "late" in ln]
+        assert lines == ([_late_line(2)] if "ch03" in str(path) else [])
+    path = tmp_path / "ca.pssession"
+    PsSessionExporter().export_pssession(result, str(path))
+    text = path.read_bytes().decode("utf-16").replace("\ufeff", "")
+    assert json.loads(text)["SamplesLate"] == {"3": 2}
+    config = engine._config  # noqa: SLF001
+    summary = EngineAdapter._summarize(result, config)  # noqa: SLF001
+    assert summary["samples_late"] == {"3": 2}
+    assert summary["samples_late_note"] == result.late_note
+    json.dumps(summary)
+
+
+def test_a_read_that_kept_time_says_nothing_about_late_samples(
+    qapp, clock, tmp_path
+) -> None:
+    engine = _run(clock, _READ)
+
+    result = engine.result
+    assert result.samples_late == {} and result.late_note == ""
+    (path,) = CSVExporter().export_csv(result, str(tmp_path))
+    assert not any("late" in line for line in _header(path))
+    path = tmp_path / "ca.pssession"
+    PsSessionExporter().export_pssession(result, str(path))
+    assert "SamplesLate" not in path.read_bytes().decode("utf-16")
+    config = engine._config  # noqa: SLF001
+    summary = EngineAdapter._summarize(result, config)  # noqa: SLF001
+    assert not any("late" in key for key in summary)
+
+
+def test_a_late_sample_that_is_averaged_away_is_counted(qapp, clock) -> None:
+    entries = [(0, "e"), (0, _packet(1)), (0.3, _packet(1, late=True))]
+    entries += [(0.002, _packet(1))] * 3 + [(0, "+")]  # one point of 5
+    engine = _run(
+        clock,
+        entries,
+        params={"t_run": 0.01, "t_interval": 0.01, "samples_per_point": 5},
+    )
+
+    assert len(engine.result.data_points) == 1
+    assert engine.result.samples_late == {3: 1}
+
+
+def test_other_techniques_count_no_late_samples(qapp, clock) -> None:
+    entries = [(0, "e"), (0.1, _packet(1, late=True)), (0, "*"), (0, "+")]
+    engine = _run(clock, entries, technique="ca_alt_mux", params={})
+
+    assert engine.result.samples_late == {}
+
+
+def test_an_auto_saved_file_gets_the_late_line_of_a_later_round(
+    qapp, clock, tmp_path
+) -> None:
+    """The header is written after round 1, which kept time."""
+    round_1 = [(0, "e"), *[(0.002, _packet(1))] * 3, (0, "*"), (0, "+")]
+    round_2 = [(0, "e"), (0.002, _packet(1)), (0.5, _packet(1, late=True))]
+    entries = [*round_1, *round_2, (0, "*"), (100.0, "+")]
+
+    engine = _run(
+        clock,
+        entries,
+        params={"t_run": 60.0, "t_interval": 0.002},
+        continuous=True,
+        auto_save=AutoSaveConfig(enabled=True, output_dir=str(tmp_path / "a")),
+    )
+
+    (auto,) = (tmp_path / "a").rglob("ch03.csv")
+    (exported,) = CSVExporter().export_csv(engine.result, str(tmp_path / "b"))
+    assert _late_line(1) in _header(auto)
+    without_time = [
+        [ln for ln in _header(path) if not ln.startswith("# Timestamp")]
+        for path in (auto, exported)
+    ]
+    assert without_time[0] == without_time[1]
+    times = [[row[0] for row in _rows(path)[1]] for path in (auto, exported)]
+    assert times[0] == times[1] and len(times[0]) == 5
+    assert os.listdir(auto.parent) == ["ch03.csv"]
 
 
 # ---------------------------------------------------------------------------

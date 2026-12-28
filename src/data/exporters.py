@@ -236,8 +236,10 @@ class CSVExporter:
                 ch_data.channel,
             ):
                 f.write(line)
-            for line in samples_left_out_lines(
-                getattr(result, "samples_left_out", None), ch_data.channel
+            for line in sample_count_lines(
+                getattr(result, "samples_left_out", None),
+                getattr(result, "samples_late", None),
+                ch_data.channel,
             ):
                 f.write(line)
             for line in reading_metadata_header_lines(meta_columns):
@@ -384,23 +386,33 @@ def electrode_provenance_lines(
     ]
 
 
-def samples_left_out_lines(samples_left_out: Any, channel: int) -> list[str]:
-    """Build the CSV header line that says how many samples were not stored.
+def sample_count_lines(
+    samples_left_out: Any, samples_late: Any, channel: int
+) -> list[str]:
+    """Build the CSV header lines on samples not stored and samples late.
 
     Shared by both CSV writers, like :func:`electrode_provenance_lines`.
 
     Args:
         samples_left_out: ``MeasurementResult.samples_left_out``; None or
             empty for a run without ``samples_per_point``, which gets no
-            line and is written as before.
+            such line and is written as before.
+        samples_late: ``MeasurementResult.samples_late``; a channel without
+            a late sample is not in it and gets no such line.
         channel: The channel this CSV file is for.
     """
-    if not samples_left_out or channel not in samples_left_out:
-        return []
-    return [
-        f"# Samples left out: {samples_left_out[channel]} (measured, but "
-        "they did not fill a stored point; see samples_per_point)\n"
-    ]
+    lines = []
+    if samples_left_out and channel in samples_left_out:
+        lines.append(
+            f"# Samples left out: {samples_left_out[channel]} (measured, but "
+            "they did not fill a stored point; see samples_per_point)\n"
+        )
+    if samples_late and channel in samples_late:
+        lines.append(
+            f"# Samples late: {samples_late[channel]} (timing not met; the "
+            "times from the first one on are estimates)\n"
+        )
+    return lines
 
 
 def make_export_dir(

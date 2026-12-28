@@ -399,4 +399,11 @@ class PsSessionExporter:
             session["SamplesLeftOut"] = {
                 str(ch): count for ch, count in left_out.items()
             }
+        # CA samples flagged "timing not met", per channel that had one.
+        # ChatStat's own field too; absent for a run that kept time.
+        late = getattr(result, "samples_late", None)
+        if late:
+            session["SamplesLate"] = {
+                str(ch): count for ch, count in late.items()
+            }
         return session

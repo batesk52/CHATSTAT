@@ -137,10 +137,13 @@ APP_VERSION = "1.0.0"
 _SCRATCH_TOOLTIP = "New plot — choose a technique and run"
 
 
-def _left_out_suffix(result: Optional[MeasurementResult]) -> str:
-    """Return " (n sample(s) left out ...)" for a message, or ``""``."""
-    note = getattr(result, "left_out_note", "")
-    return f" ({note})" if note else ""
+def _samples_suffix(result: Optional[MeasurementResult]) -> str:
+    """Return " (n sample(s) left out or late ...)", or ``""`` for none."""
+    notes = [
+        getattr(result, "left_out_note", ""),
+        getattr(result, "late_note", ""),
+    ]
+    return "".join(f" ({note})" for note in notes if note)
 
 
 class _AgentFileDialogs:
@@ -491,7 +494,7 @@ class MainWindow(QMainWindow):
         start = getattr(result, "start_time", None)
         if start is not None:
             tip += f" · {start.strftime('%H:%M:%S')}"
-        tip += _left_out_suffix(result)
+        tip += _samples_suffix(result)
         self._plot_tabs.setTabToolTip(idx, tip)
 
     @pyqtSlot(int)
@@ -1051,7 +1054,7 @@ class MainWindow(QMainWindow):
         n_channels = len(result.measured_channels)
         self.statusBar().showMessage(
             f"Agent measurement complete: {n_points} points "
-            f"across {n_channels} channel(s){_left_out_suffix(result)}"
+            f"across {n_channels} channel(s){_samples_suffix(result)}"
         )
         logger.info(
             "Agent measurement complete: %d points, %d channel(s).",
@@ -1777,7 +1780,7 @@ class MainWindow(QMainWindow):
         n_channels = len(result.measured_channels)
         self.statusBar().showMessage(
             f"Measurement complete: {n_points} points "
-            f"across {n_channels} channel(s){_left_out_suffix(result)}"
+            f"across {n_channels} channel(s){_samples_suffix(result)}"
         )
         logger.info(
             "Measurement complete: %d points, %d channel(s).",
@@ -1826,7 +1829,7 @@ class MainWindow(QMainWindow):
                 "Auto-Save Complete",
                 f"Data auto-saved during measurement.\n"
                 f"{n_points} points across {n_channels} channel(s)"
-                f"{_left_out_suffix(result)}.\n\n"
+                f"{_samples_suffix(result)}.\n\n"
                 "Use File > Export for additional formats.",
             )
         else:
@@ -1862,7 +1865,7 @@ class MainWindow(QMainWindow):
         self._status_progress.setText("Error")
         partial = getattr(sender or self._engine, "result", None)
         self.statusBar().showMessage(
-            f"Error: {message}{_left_out_suffix(partial)}"
+            f"Error: {message}{_samples_suffix(partial)}"
         )
         logger.error("Measurement error: %s", message)
 
@@ -1898,7 +1901,7 @@ class MainWindow(QMainWindow):
             self,
             "Export Results",
             f"Measurement complete ({result.num_points} points)"
-            f"{_left_out_suffix(result)}.\n"
+            f"{_samples_suffix(result)}.\n"
             "Export results to CSV and .pssession?",
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No,

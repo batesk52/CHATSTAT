@@ -386,6 +386,11 @@ class MeasurementResult:
             channel, how many samples were measured but not stored because
             they did not fill a point (0 when none). Empty for every other
             run.
+        samples_late: For a CA run: per channel, how many samples the
+            instrument flagged "timing not met" (with ``samples_per_point``
+            the fast samples, also those that are averaged away). Holds
+            only channels that had one, so it is empty for a run that kept
+            time and for every other technique.
     """
 
     data_points: list[DataPoint] = field(default_factory=list)
@@ -397,6 +402,7 @@ class MeasurementResult:
     re_ce_channels: list[int] = field(default_factory=list)
     electrode_config_mode: str = "external"
     samples_left_out: dict[int, int] = field(default_factory=dict)
+    samples_late: dict[int, int] = field(default_factory=dict)
 
     @property
     def left_out_note(self) -> str:
@@ -407,6 +413,17 @@ class MeasurementResult:
         return (
             f"{total} sample(s) left out: they did not fill a point of "
             f"{self.params.get(SAMPLES_PER_POINT_KEY)} samples"
+        )
+
+    @property
+    def late_note(self) -> str:
+        """Return a sentence about late samples, or ``""`` for none."""
+        total = sum(self.samples_late.values())
+        if not total:
+            return ""
+        return (
+            f"{total} sample(s) late: the instrument did not keep the "
+            "interval, and the times from the first one on are estimates"
         )
 
     def add_point(self, point: DataPoint) -> None:
