@@ -29,6 +29,7 @@ from src.agent.engine_adapter import (  # noqa: E402
 )
 from src.agent.mock_engine import MockConnection, MockMeasurementEngine  # noqa: E402
 from src.agent.tools import build_registry, build_tool_defs, dispatch_tool  # noqa: E402
+from src.techniques.scripts import generate  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # The tool definition
@@ -218,7 +219,7 @@ def test_other_run_tools_refuse_the_parameter() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Not in saved presets or sequences: the window could not show it
+# Saved presets and sequences keep it: the window's form has a field for it
 # ---------------------------------------------------------------------------
 
 
@@ -231,7 +232,7 @@ def _preset_tools():
     }
 
 
-def test_save_preset_refuses_it_and_writes_nothing(tmp_path) -> None:
+def test_save_preset_keeps_it_and_load_preset_gives_it_back(tmp_path) -> None:
     path = tmp_path / "read.mux16"
     result = asyncio.run(
         _preset_tools()["save_preset"](
@@ -245,12 +246,42 @@ def test_save_preset_refuses_it_and_writes_nothing(tmp_path) -> None:
         )
     )
 
-    assert result["ok"] is False
-    assert "acquisition_frac cannot be saved" in result["error"]
-    assert not path.exists()
+    assert result["ok"] is True, result
+    entry = json.loads(path.read_text(encoding="utf-8"))["presets"]["read"]
+    assert entry["params"]["acquisition_frac"] == 0.3333
+    assert entry["params"]["e_dc"] == 0.25
+    loaded = asyncio.run(_preset_tools()["load_preset"]({"path": str(path)}))
+    assert loaded["ok"] is True, loaded
+    (preset,) = loaded["presets"]
+    assert preset["params"]["acquisition_frac"] == 0.3333
+    # The loaded preset builds the run with the one extra line.
+    config = build_technique_config(
+        "ca", {**preset["params"], "channels": preset["channels"]}
+    )
+    script = generate("ca", dict(config.params), config.channels)
+    assert script.count("set_acquisition_frac 333300u") == 1
 
 
-def test_save_sequence_refuses_a_step_with_it(tmp_path) -> None:
+def test_save_preset_stores_the_value_the_script_carries(tmp_path) -> None:
+    path = tmp_path / "third.mux16"
+    result = asyncio.run(
+        _preset_tools()["save_preset"](
+            {
+                "name": "third",
+                "technique": "ca",
+                "params": {"acquisition_frac": 1 / 3},
+                "channels": [1],
+                "path": str(path),
+            }
+        )
+    )
+
+    assert result["ok"] is True, result
+    entry = json.loads(path.read_text(encoding="utf-8"))["presets"]["third"]
+    assert entry["params"]["acquisition_frac"] == 0.333333
+
+
+def test_save_sequence_keeps_it_on_the_step_that_has_it(tmp_path) -> None:
     path = tmp_path / "read.mux16seq"
     result = asyncio.run(
         _preset_tools()["save_sequence"](
@@ -269,10 +300,97 @@ def test_save_sequence_refuses_a_step_with_it(tmp_path) -> None:
         )
     )
 
+    assert result["ok"] is True, result
+    plain, with_frac = json.loads(path.read_text(encoding="utf-8"))["steps"]
+    assert "acquisition_frac" not in plain["params"]
+    assert with_frac["params"]["acquisition_frac"] == 0.3333
+    loaded = asyncio.run(
+        _preset_tools()["load_sequence"]({"path": str(path)})
+    )
+    assert loaded["ok"] is True, loaded
+    assert "acquisition_frac" not in loaded["steps"][0]["params"]
+    assert loaded["steps"][1]["params"]["acquisition_frac"] == 0.3333
+
+
+@pytest.mark.parametrize(
+    "bad", [0, 1, -0.2, 1.5, True, "0.3333", None], ids=repr
+)
+def test_save_preset_refuses_a_wrong_value_and_writes_nothing(
+    tmp_path, bad
+) -> None:
+    path = tmp_path / "wrong.mux16"
+    result = asyncio.run(
+        _preset_tools()["save_preset"](
+            {
+                "name": "wrong",
+                "technique": "ca",
+                "params": {"acquisition_frac": bad},
+                "channels": [1],
+                "path": str(path),
+            }
+        )
+    )
+
+    assert result["ok"] is False
+    assert "acquisition_frac must be a number" in result["error"]
+    assert not path.exists()
+
+
+def test_save_sequence_refuses_a_wrong_value_and_names_the_step(
+    tmp_path,
+) -> None:
+    path = tmp_path / "wrong.mux16seq"
+    result = asyncio.run(
+        _preset_tools()["save_sequence"](
+            {
+                "name": "wrong",
+                "steps": [
+                    {"technique": "ca", "params": {}, "channels": [1]},
+                    {
+                        "technique": "ca",
+                        "params": {"acquisition_frac": 1.5},
+                        "channels": [1],
+                    },
+                ],
+                "path": str(path),
+            }
+        )
+    )
+
     assert result["ok"] is False
     assert "step 2" in result["error"]
-    assert "acquisition_frac cannot be saved" in result["error"]
+    assert "acquisition_frac must be a number" in result["error"]
     assert not path.exists()
+
+
+@pytest.mark.parametrize("technique", ["cv", "swv", "eis", "ca_alt_mux"])
+def test_save_tools_refuse_it_for_other_techniques(
+    tmp_path, technique: str
+) -> None:
+    preset_path = tmp_path / "other.mux16"
+    sequence_path = tmp_path / "other.mux16seq"
+    step = {
+        "technique": technique,
+        "params": {"acquisition_frac": 0.3333},
+        "channels": [1],
+    }
+
+    preset = asyncio.run(
+        _preset_tools()["save_preset"](
+            {"name": "other", **step, "path": str(preset_path)}
+        )
+    )
+    sequence = asyncio.run(
+        _preset_tools()["save_sequence"](
+            {"name": "other", "steps": [step], "path": str(sequence_path)}
+        )
+    )
+
+    assert preset["ok"] is False and sequence["ok"] is False
+    assert "Unknown parameter" in preset["error"]
+    assert "step 1" in sequence["error"]
+    assert "Unknown parameter" in sequence["error"]
+    assert not preset_path.exists() and not sequence_path.exists()
 
 
 def test_a_ca_preset_without_it_is_saved_as_before(tmp_path) -> None:

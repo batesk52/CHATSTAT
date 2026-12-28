@@ -11,11 +11,17 @@ at once). ``controls.py`` imports from here — never the reverse.
 ``ParameterForm`` is the ready-made editable grid used by the sequence
 step blocks: seed it with :meth:`set_config`, read back via
 :meth:`get_params`.
+
+A form has one row for each default parameter of the technique
+(``scripts.technique_params``) and one for each optional parameter
+(``scripts.optional_params``; only the CA measuring share so far). An
+optional row is a field that may be left empty. Empty, its key is absent
+from the parameters that are read back, so the script is unchanged.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Mapping, Optional
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
@@ -27,12 +33,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.gui.optional_number_edit import OptionalNumberEdit
 from src.techniques.scripts import (
+    ACQUISITION_FRAC_KEY,
     CURRENT_RANGES,
     EIS_CURRENT_RANGES,
     EIS_RANGE_MODES,
     RANGE_MODES,
+    optional_params,
     technique_params,
+    validate_acquisition_frac,
 )
 
 # Parameter display names and units for field labels.
@@ -70,6 +80,35 @@ PARAM_LABELS: dict[str, tuple[str, str]] = {
     "bw_hz": ("Max Bandwidth", "Hz"),
     "eis_range_mode": ("Range selection", ""),
     "range_mode": ("Range selection", ""),
+    ACQUISITION_FRAC_KEY: ("Measuring share", ""),
+}
+
+# Help text shown when the pointer rests on a parameter's label or field.
+# Rich text, so that Qt wraps the lines. The figures for the measuring
+# share are the ones in the run_ca tool description (src/agent/tools.py);
+# keep the two in step.
+PARAM_TOOLTIPS: dict[str, str] = {
+    ACQUISITION_FRAC_KEY: (
+        "<qt><p>The share of each sampling interval (t interval) in which "
+        "the instrument measures: a number greater than 0 and less than "
+        "1.</p>"
+        "<p>Empty sends nothing, and the instrument uses its default, "
+        "0.25.</p>"
+        "<p>Mains hum averages out when the instrument measures over "
+        "whole mains cycles. Measured on an EmStat Pico on 2026-12-27: "
+        "the real measuring time is about 0.893 of the interval times "
+        "this share. So for 60 Hz mains at an interval of 0.1 s, 0.373 "
+        "gives two whole mains cycles and 0.1866 gives one.</p>"
+        "<p>A large share can make the instrument miss its sample "
+        "times.</p>"
+        "<p>Not measured: a cell with liquid, other intervals, 50 Hz "
+        "mains.</p></qt>"
+    ),
+}
+
+# Grey text an optional field shows while it is empty.
+PARAM_PLACEHOLDERS: dict[str, str] = {
+    ACQUISITION_FRAC_KEY: "instrument default (0.25)",
 }
 
 # Current range options for the combo box. BOTH ladders now live in
@@ -127,6 +166,76 @@ def guess_step(value: float) -> float:
     return abs_val / 10.0
 
 
+def optional_param_problem(
+    technique: str, params: Mapping[str, Any]
+) -> Optional[str]:
+    """Say what is wrong with an optional parameter, in the form's words.
+
+    The window calls this before it starts a run, saves a preset, or runs
+    or saves a sequence, so a value that cannot be used is refused there
+    with the name the person sees on the form. The rule itself is
+    ``scripts.validate_acquisition_frac``, the one every run is checked
+    with again when its ``TechniqueConfig`` is built.
+
+    Args:
+        technique: Technique identifier (any case).
+        params: The parameters read from a form, a preset or a step.
+
+    Returns:
+        One sentence, or ``None`` when no optional parameter of this
+        technique is wrong. A technique without the parameter gives
+        ``None`` here; a key it does not accept is refused where the run
+        is built, as before.
+    """
+    name = ACQUISITION_FRAC_KEY
+    if name not in optional_params(technique) or name not in params:
+        return None
+    try:
+        validate_acquisition_frac(technique, {name: params[name]})
+    except ValueError:
+        return (
+            f"{PARAM_LABELS[name][0]} must be a number greater than 0 and "
+            f"less than 1, for example 0.373; got {params[name]!r}. Leave "
+            "the field empty for the instrument's default, 0.25."
+        )
+    return None
+
+
+def form_rows(
+    technique: str, values: Optional[Mapping[str, Any]] = None
+) -> list[tuple[str, Any]]:
+    """Return the rows of a technique's form, in order, as (name, value).
+
+    One row for each default parameter, then one for each optional
+    parameter. A value in ``values`` wins over the default. An optional
+    parameter that ``values`` does not give has the value ``None``, which
+    is an empty field.
+
+    Args:
+        technique: Technique identifier.
+        values: Values to show (a subset is fine).
+
+    Raises:
+        ValueError: If the technique is not supported.
+    """
+    values = values or {}
+    rows = [
+        (name, values[name] if name in values else default)
+        for name, default in technique_params(technique).items()
+    ]
+    rows += [(name, values.get(name)) for name in optional_params(technique)]
+    return rows
+
+
+def make_param_label(name: str) -> QLabel:
+    """Create the label of a parameter row (name, unit and help text)."""
+    label_text, unit = PARAM_LABELS.get(name, (name, ""))
+    label = QLabel(f"{label_text} ({unit})" if unit else label_text)
+    if name in PARAM_TOOLTIPS:
+        label.setToolTip(PARAM_TOOLTIPS[name])
+    return label
+
+
 def create_param_widget(
     name: str, default: Any, on_change, technique: str | None = None
 ) -> QWidget:
@@ -144,8 +253,22 @@ def create_param_widget(
 
     Returns:
         A ``QComboBox`` (``cr`` / ``bw_hz`` / the range modes),
-        ``QSpinBox`` (int) or ``QDoubleSpinBox`` (float).
+        ``QSpinBox`` (int), ``QDoubleSpinBox`` (float) or, for an optional
+        parameter, an ``OptionalNumberEdit`` (empty when ``default`` is
+        ``None``).
     """
+    if name == ACQUISITION_FRAC_KEY:
+        edit = OptionalNumberEdit(
+            check=lambda value: optional_param_problem(
+                technique or "", {name: value}
+            )
+        )
+        edit.setPlaceholderText(PARAM_PLACEHOLDERS.get(name, ""))
+        edit.setToolTip(PARAM_TOOLTIPS.get(name, ""))
+        edit.set_value(default)
+        edit.textChanged.connect(lambda: on_change())
+        return edit
+
     if name == "cr":
         combo = QComboBox()
         for cr in current_ranges_for(technique):
@@ -203,7 +326,13 @@ def create_param_widget(
 
 
 def read_param_widget(name: str, widget: QWidget) -> Any:
-    """Read one parameter widget's current value (inverse of create)."""
+    """Read one parameter widget's current value (inverse of create).
+
+    An optional field gives ``None`` when it is empty, the number when it
+    holds one, and the typed text otherwise (see ``OptionalNumberEdit``).
+    """
+    if isinstance(widget, OptionalNumberEdit):
+        return widget.value()
     if isinstance(widget, QDoubleSpinBox):
         return widget.value()
     if isinstance(widget, QSpinBox):
@@ -219,6 +348,30 @@ def read_param_widget(name: str, widget: QWidget) -> Any:
             return data
         return widget.currentText()
     return None
+
+
+def read_param_widgets(widgets: Mapping[str, QWidget]) -> dict[str, Any]:
+    """Read a form's widgets into a parameter dict.
+
+    One entry for each field, except that an optional field left empty
+    gives no entry at all: for such a parameter a missing key is the
+    setting "not set", and the script is then unchanged. A value that
+    cannot be used is not dropped: it is returned as typed and refused
+    where the run or the file is built (see :func:`optional_param_problem`).
+
+    Args:
+        widgets: Parameter name to widget, in row order.
+
+    Returns:
+        The parameter dict of the form.
+    """
+    params: dict[str, Any] = {}
+    for name, widget in widgets.items():
+        value = read_param_widget(name, widget)
+        if value is None and isinstance(widget, OptionalNumberEdit):
+            continue
+        params[name] = value
+    return params
 
 
 class ParameterForm(QWidget):
@@ -244,7 +397,9 @@ class ParameterForm(QWidget):
         """Rebuild the form for ``technique`` and seed it with ``params``.
 
         Every parameter the technique defines gets a row (so the user sees
-        the full set), with the seed value applied where supplied.
+        the full set), with the seed value applied where supplied. An
+        optional parameter gets a row too; it is empty unless ``params``
+        gives a value.
 
         Args:
             technique: Technique identifier.
@@ -259,30 +414,26 @@ class ParameterForm(QWidget):
                 w.deleteLater()
 
         try:
-            defaults = technique_params(self._technique)
+            # Defaults seeded with the supplied values (supplied wins).
+            rows = form_rows(self._technique, params)
         except ValueError:
             return
-        # Seed defaults with the supplied values (supplied wins).
-        merged = {**defaults, **{k: params[k] for k in params if k in defaults}}
 
-        row = 0
-        for name, value in merged.items():
-            label_text, unit = PARAM_LABELS.get(name, (name, ""))
-            display = f"{label_text} ({unit})" if unit else label_text
-            self._grid.addWidget(QLabel(display), row, 0)
+        for row, (name, value) in enumerate(rows):
+            self._grid.addWidget(make_param_label(name), row, 0)
             widget = create_param_widget(
                 name, value, self.params_changed.emit, self._technique
             )
             self._grid.addWidget(widget, row, 1)
             self._widgets[name] = widget
-            row += 1
 
     def get_params(self) -> dict[str, Any]:
-        """Return the current values as a parameter dict."""
-        return {
-            name: read_param_widget(name, widget)
-            for name, widget in self._widgets.items()
-        }
+        """Return the current values as a parameter dict.
+
+        An optional field left empty gives no key (see
+        :func:`read_param_widgets`).
+        """
+        return read_param_widgets(self._widgets)
 
     @property
     def technique(self) -> str:

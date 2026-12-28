@@ -227,7 +227,7 @@ ACQUISITION_FRAC_KEY = "acquisition_frac"
 
 #: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
 #: shared by every low-speed technique, but only CA has a reason to change
-#: the fraction so far, and none has been run with it.
+#: the fraction so far, and only CA has been run with it.
 ACQUISITION_FRAC_TECHNIQUES = ("ca",)
 
 #: Decimal places kept when the fraction is written. The literal is an
@@ -244,7 +244,9 @@ def optional_params(technique: str) -> tuple[str, ...]:
 
     :func:`technique_params` lists the parameters that are always present
     (the GUI builds one field for each). The names here may be given or
-    left out; left out, the script does not change.
+    left out; left out, the script does not change. The GUI builds a field
+    for each of these too, one that may be left empty: empty, the key is
+    left out (``src/gui/parameter_form.py``).
 
     Args:
         technique: Technique identifier (any case).

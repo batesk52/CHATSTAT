@@ -47,7 +47,7 @@ from src.data.models import (
     ON_BOARD_RE_CE_CHANNEL,
 )
 from src.data.presets import PresetManager
-from src.techniques.scripts import supported_techniques, technique_params
+from src.techniques.scripts import supported_techniques
 
 logger = logging.getLogger(__name__)
 
@@ -89,12 +89,15 @@ _TECHNIQUE_LABELS: dict[str, str] = {
 # Parameter labels/ranges and the widget factory live in
 # src/gui/parameter_form.py (the single authority shared with the
 # sequence step editor); aliases kept for in-module readability.
+from src.gui.optional_number_edit import OptionalNumberEdit  # noqa: E402
 from src.gui.parameter_form import (  # noqa: E402
     BANDWIDTH_HZ as _BANDWIDTH_HZ,
     CURRENT_RANGES as _CURRENT_RANGES,
-    PARAM_LABELS as _PARAM_LABELS,
     create_param_widget,
-    read_param_widget,
+    form_rows,
+    make_param_label,
+    optional_param_problem,
+    read_param_widgets,
 )
 
 
@@ -346,8 +349,8 @@ class TechniquePanel(QGroupBox):
     """Technique selection with dynamic parameter fields.
 
     Uses ``supported_techniques()`` to populate the dropdown and
-    ``technique_params()`` to generate appropriate spin boxes for
-    each technique's default parameters.
+    ``parameter_form.form_rows()`` to generate a field for each of the
+    technique's default parameters and for each optional one.
 
     Signals:
         technique_changed(str): Emitted with the technique key when
@@ -475,15 +478,28 @@ class TechniquePanel(QGroupBox):
         return self._technique_combo.currentData() or ""
 
     def get_params(self) -> dict[str, Any]:
-        """Collect current parameter values from the spin boxes.
+        """Collect current parameter values from the fields.
+
+        An optional field left empty (the CA measuring share) gives no
+        key at all, so the run's script is unchanged. A value in it that
+        cannot be used is returned as typed; :meth:`param_problem` names
+        it and ``TechniqueConfig`` refuses it.
 
         Returns:
             Dict mapping parameter names to their current values.
         """
-        return {
-            name: read_param_widget(name, widget)
-            for name, widget in self._param_widgets.items()
-        }
+        return read_param_widgets(self._param_widgets)
+
+    def param_problem(self) -> Optional[str]:
+        """Say what is wrong with an optional field, or return None.
+
+        The window asks before it starts a run or saves a preset, so a
+        value that cannot be used is refused with a message and is never
+        replaced by the default.
+        """
+        return optional_param_problem(
+            self.selected_technique(), self.get_params()
+        )
 
     def set_technique(self, technique: str) -> None:
         """Programmatically select a technique.
@@ -496,7 +512,9 @@ class TechniquePanel(QGroupBox):
                 self._technique_combo.setCurrentIndex(i)
                 return
 
-    def set_params(self, params: dict[str, Any]) -> list[str]:
+    def set_params(
+        self, params: dict[str, Any], *, complete: bool = False
+    ) -> list[str]:
         """Programmatically set parameter values.
 
         Only sets values for parameters that exist in the current
@@ -511,16 +529,34 @@ class TechniquePanel(QGroupBox):
           extra item, so they never pile up). A current range the list
           does not hold is never added.
 
+        An optional field (the CA measuring share) is different, because
+        it can show anything: a number is shown, ``None`` empties it, and
+        a value that cannot be used is shown as it is, so the next Start
+        refuses it instead of running with another value.
+
         Args:
             params: Dict mapping parameter names to values.
+            complete: True when ``params`` is a whole configuration (a
+                preset, a run that has started) and not a change to a few
+                fields. An optional field that ``params`` does not name is
+                then emptied: for such a parameter a missing key means
+                "not set". With False a field that ``params`` does not
+                name keeps what it shows.
 
         Returns:
             The names of the parameters that were skipped.
         """
         skipped: list[str] = []
+        if complete:
+            for name, widget in self._param_widgets.items():
+                if isinstance(widget, OptionalNumberEdit) and name not in params:
+                    widget.set_value(None)
         for name, value in params.items():
             widget = self._param_widgets.get(name)
             if widget is None:
+                continue
+            if isinstance(widget, OptionalNumberEdit):
+                widget.set_value(value)
                 continue
             if value is None:
                 skipped.append(name)
@@ -758,24 +794,18 @@ class TechniquePanel(QGroupBox):
             if widget is not None:
                 widget.deleteLater()
 
-        # Get default params for this technique
+        # The rows of this technique: its default parameters, then any
+        # optional one (an empty field).
         try:
-            defaults = technique_params(technique)
+            rows = form_rows(technique)
         except ValueError:
             logger.warning("No params for technique: %s", technique)
             return
 
         # Create a row for each parameter
         row = 0
-        for param_name, default_value in defaults.items():
-            label_text, unit = _PARAM_LABELS.get(
-                param_name, (param_name, "")
-            )
-            display = f"{label_text}"
-            if unit:
-                display += f" ({unit})"
-
-            label = QLabel(display)
+        for param_name, default_value in rows:
+            label = make_param_label(param_name)
             self._param_layout.addWidget(label, row, 0)
 
             widget = self._create_param_widget(
@@ -802,7 +832,8 @@ class TechniquePanel(QGroupBox):
             default: Default value.
 
         Returns:
-            A QDoubleSpinBox, QSpinBox, or QComboBox.
+            A QDoubleSpinBox, QSpinBox, QComboBox or, for an optional
+            parameter, an OptionalNumberEdit.
         """
         return create_param_widget(
             name, default, self.params_changed.emit,
