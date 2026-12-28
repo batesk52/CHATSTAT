@@ -323,6 +323,48 @@ def test_a_point_without_a_current_keeps_its_place_in_time(
     )
 
 
+def _two_channels(first, second) -> list:
+    """Two runs of _READ's samples; *first* and *second* change a line."""
+    entries = [(0, "e")]
+    for changed in (first, second):
+        run = list(_READ[1:-1])
+        for number, line in changed.items():
+            run[number] = (run[number][0], line)
+        entries += run
+    return [*entries, (0, "+")]
+
+
+@pytest.mark.parametrize("damaged_channel", [1, 3])
+@pytest.mark.parametrize("sample", [1, 2, 3, 5])
+def test_a_damaged_line_leaves_the_shared_time_of_the_others_alone(
+    qapp, clock, tmp_path, sample, damaged_channel
+) -> None:
+    damaged = {sample: f"P{_E};ba80"}
+    lines = (damaged, {}) if damaged_channel == 1 else ({}, damaged)
+    engine = _run(clock, _two_channels(*lines), channels=(1, 3))
+
+    path = tmp_path / "ca.pssession"
+    PsSessionExporter().export_pssession(engine.result, str(path))
+    text = path.read_bytes().decode("utf-16").replace("\ufeff", "")
+    (measurement,) = json.loads(text)["Measurements"]
+    arrays = measurement["DataSet"]["Values"]
+    (shared,) = [a for a in arrays if a["Type"].endswith("DataArrayTime")]
+    times = [v["V"] for v in shared["DataValues"]]
+    assert times == pytest.approx([0, 0.002, 0.004, 0.006, 0.008], abs=1e-12)
+    sizes = {
+        channel: {
+            len(a["DataValues"])
+            for a in arrays
+            if a["Description"] == f"channel{channel}"
+        }
+        for channel in (1, 3)
+    }
+    assert sizes == {damaged_channel: {4}, 4 - damaged_channel: {5}}
+    # The interval is the one of the run, also beside the gap.
+    curves = [c["XAxisDataArray"] for c in measurement["Curves"]]
+    assert [a["IntervalTime"] for a in (shared, *curves)] == [0.002] * 3
+
+
 def test_every_channel_counts_from_its_own_first_sample(qapp, clock) -> None:
     first = [(0.05, _packet(1)), (0.2, _packet(2)), (0, _packet(3))]
     second = [(0.07, _packet(4)), (0, _packet(5)), (0.1, _packet(6))]
