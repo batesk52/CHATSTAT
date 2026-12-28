@@ -279,6 +279,28 @@ def test_sample_interval_without_the_key_is_t_interval() -> None:
     assert sample_interval("ca", {}) == 0.1  # the CA default
 
 
+@pytest.mark.parametrize(
+    ("t_interval", "literal", "seconds"),
+    [
+        (1 / 300, "3m", 0.003),  # the script rounds these
+        (1 / 240, "4m", 0.004),
+        (1 / 667, "1m", 0.001),
+        (0.0025, "2500u", 0.0025),  # and writes these as they are
+        (0.0333, "33300u", 0.0333),
+        (1 / 7, "142857142857142832a", 1 / 7),
+    ],
+)
+def test_sample_interval_is_the_one_in_the_script(
+    t_interval: float, literal: str, seconds: float
+) -> None:
+    (loop,) = _loops(_ca(t_interval=t_interval))
+
+    assert loop == f"meas_loop_ca p c 250m {literal} 30"
+    assert sample_interval("ca", {"t_interval": t_interval}) == pytest.approx(
+        seconds, rel=1e-15
+    )
+
+
 # ---------------------------------------------------------------------------
 # Refusals
 # ---------------------------------------------------------------------------

@@ -352,6 +352,13 @@ def test_every_round_of_a_continuous_run_counts_from_its_first_sample(
     assert _times(engine) == pytest.approx([0.05, 0.052, 0.6, 0.602], abs=1e-12)
 
 
+def test_the_interval_that_the_script_carries_is_counted(qapp, clock) -> None:
+    """1/300 s is written \"3m\" in the script: 3 ms, not 3.33 ms."""
+    engine = _run(clock, _READ, params={"t_run": 0.5, "t_interval": 1 / 300})
+
+    assert _times(engine)[4] - _times(engine)[0] == pytest.approx(0.012)
+
+
 def test_the_default_interval_is_counted_when_none_is_given(
     qapp, clock
 ) -> None:

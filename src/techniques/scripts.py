@@ -556,8 +556,10 @@ def sample_interval(technique: str, params: Any) -> float:
 
     This is the interval the script gives the instrument: ``t_interval``,
     or ``t_interval / samples_per_point`` when a CA run averages samples.
-    Code that needs the instrument's rate (not the spacing of the stored
-    points) asks here.
+    ``_format_si`` rounds some values with many digits (1/300 is written
+    ``3m``); the value returned is the one the script carries. Code that
+    needs the instrument's rate (not the spacing of the stored points) asks
+    here.
 
     Args:
         technique: Technique identifier (any case).
@@ -571,7 +573,10 @@ def sample_interval(technique: str, params: Any) -> float:
         return plan[1] / 1e6
     defaults = _DEFAULTS.get(str(technique).lower(), {})
     source = params if isinstance(params, dict) else {}
-    return float(source.get("t_interval", defaults.get("t_interval", 0.1)))
+    t_interval = float(
+        source.get("t_interval", defaults.get("t_interval", 0.1))
+    )
+    return float(_si_literal_microseconds(_format_si(t_interval)) / 10**6)
 
 
 def next_larger_eis_range(cr: str) -> str | None:
