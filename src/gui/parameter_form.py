@@ -14,13 +14,12 @@ step blocks: seed it with :meth:`set_config`, read back via
 
 A form has one row for each default parameter of the technique
 (``scripts.technique_params``) and one for each optional parameter
-(``scripts.optional_params``: the measuring share of CA and CV and the CA
-samples per point). An optional row is a field that may be left empty. Empty, its
-key is absent from the parameters that are read back, so the script is
-unchanged. ``OPTIONAL_FIELDS`` says how each optional parameter is shown
-and checked; a new one needs an entry there and nothing else in the forms.
-The measuring share of a CV has a field of its own kind
-(``mains_share_edit.MainsShareEdit``), which can also fill the box in.
+(``scripts.optional_params``: the CA measuring share and the samples per
+point of CA and CV). An optional row is a field that may be left empty.
+Empty, its key is absent from the parameters that are read back, so the
+script is unchanged. ``OPTIONAL_FIELDS`` says how each optional parameter is
+shown and checked; a new one needs an entry there and nothing else in the
+forms.
 """
 
 from __future__ import annotations
@@ -39,7 +38,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from src.gui.mains_share_edit import MainsShareEdit
 from src.gui.optional_number_edit import (
     OptionalNumberEdit,
     format_optional_number,
@@ -141,23 +139,20 @@ PARAM_TOOLTIPS: dict[str, str] = {
 
 # Help text of a parameter that means something else for one technique.
 TECHNIQUE_TOOLTIPS: dict[tuple[str, str], str] = {
-    ("cv", ACQUISITION_FRAC_KEY): (
-        "<qt><p>The share of each potential step in which the instrument "
-        "measures: a number greater than 0 and less than 1.</p>"
-        "<p>Empty sends nothing, and the instrument uses its default, "
-        "0.25.</p>"
-        "<p>Mains hum shows in a CV as a slow wave, a few turns a second. "
-        "It averages out when the instrument measures over whole mains "
-        "cycles in every step. The Mains button in the field works that "
-        "share out for the E step and scan rate set here; use it again "
-        "after changing either. An amber border means that the share "
-        "covers no whole number of cycles.</p>"
-        "<p>Every point is then measured for longer and from earlier in "
-        "its step, so more of the charging current is in it. Compare peak "
-        "currents, charges and capacitances only between CVs with the same "
-        "share.</p>"
-        "<p>Not measured on the instrument with a CV yet: the arithmetic "
-        "comes from chronoamperometry.</p></qt>"
+    ("cv", SAMPLES_PER_POINT_KEY): (
+        "<qt><p>A whole number from 2 up: the instrument makes potential "
+        "steps this many times smaller than E step, and the mean of that "
+        "many samples is stored as one point. E step stays the spacing of "
+        "the stored points. Empty stores every sample, as before.</p>"
+        "<p>To keep mains hum out, leave this empty and use Mains noise "
+        "cancelling above: it works the number out for you.</p>"
+        "<p>Use a Max Bandwidth of 400 Hz: at 10 Hz the instrument is too "
+        "slow for the fast samples.</p>"
+        "<p>The whole of every step is then measured, so more of the "
+        "charging current is in the curve. Compare peak currents, charges "
+        "and capacitances only between CVs with the same samples per "
+        "point.</p>"
+        "<p>Not run on the instrument with a CV yet.</p></qt>"
     ),
 }
 
@@ -239,6 +234,15 @@ def _share_problem(value: Any, _refusal: str) -> str:
     )
 
 
+def with_form_names(text: str) -> str:
+    """Put the names the form shows in place of the parameters' names."""
+    for name in (
+        SAMPLES_PER_POINT_KEY, "t_interval", "e_step", "scan_rate", "bw_hz"
+    ):
+        text = text.replace(name, PARAM_LABELS[name][0])
+    return text
+
+
 def _samples_problem(_value: Any, refusal: str) -> str:
     """The form's sentence for samples per point that cannot be used.
 
@@ -246,10 +250,10 @@ def _samples_problem(_value: Any, refusal: str) -> str:
     number of 2 or more, too fast for the t interval, does not divide it),
     so its own sentence is kept, with the names the form shows.
     """
-    shown = refusal.replace(
-        SAMPLES_PER_POINT_KEY, PARAM_LABELS[SAMPLES_PER_POINT_KEY][0]
-    ).replace("t_interval", PARAM_LABELS["t_interval"][0])
-    return f"{shown} Leave the field empty to store every sample."
+    return (
+        f"{with_form_names(refusal)} Leave the field empty to store every "
+        "sample."
+    )
 
 
 @dataclass(frozen=True)
@@ -283,7 +287,8 @@ OPTIONAL_FIELDS: dict[str, OptionalField] = {
         validate=validate_samples_per_point,
         problem=_samples_problem,
         integer=True,
-        reads=("t_interval",),
+        # The first for CA, the others for CV.
+        reads=("t_interval", "e_step", "scan_rate", "bw_hz"),
     ),
 }
 
@@ -426,26 +431,13 @@ def _create_optional_widget(
                 params[other] = read_param_widget(other, others[other])
         return optional_param_problem(technique or "", params)
 
-    reads = field.reads
-    if name == ACQUISITION_FRAC_KEY and (technique or "").lower() == "cv":
-        # The share that suits the mains follows from these two.
-        reads = (*reads, "e_step", "scan_rate")
-        edit: OptionalNumberEdit = MainsShareEdit(
-            cv_params=lambda: {
-                other: read_param_widget(other, others[other])
-                for other in ("e_step", "scan_rate")
-                if other in others
-            },
-            check=check,
-        )
-        edit.set_help(param_tooltip(name, technique))
-    else:
-        edit = OptionalNumberEdit(check=check, integer=field.integer)
-        edit.setToolTip(param_tooltip(name, technique))
+    help_text = param_tooltip(name, technique)
+    edit = OptionalNumberEdit(check=check, integer=field.integer)
+    edit.setToolTip(help_text)
     edit.setPlaceholderText(PARAM_PLACEHOLDERS.get(name, ""))
     edit.set_value(default)
     edit.textChanged.connect(lambda: on_change())
-    for other in reads:
+    for other in field.reads:
         if other in others:
             _when_changed(others[other], edit.refresh)
     return edit

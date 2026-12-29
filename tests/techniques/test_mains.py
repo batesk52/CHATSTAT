@@ -1,23 +1,22 @@
-"""The timing of a CV point and the measuring share that averages hum out."""
+"""The timing of a CV point and the samples that average mains hum out."""
 
 from __future__ import annotations
 
+import math
 import re
 
 import pytest
 
 from src.techniques.mains import (
-    LARGEST_SUGGESTED_SHARE,
-    REAL_ACQUISITION_SHARE,
-    cv_mains_share,
+    averages_out,
+    cv_mains_samples,
     cv_point_interval,
-    describe_cv_share,
+    describe_cv_samples,
     folded_frequency,
     hum_left,
-    mains_cycles,
     real_cv_step,
-    whole_cycle_share,
 )
+from src.techniques.scripts import SAMPLES_PER_POINT_KEY as KEY
 
 
 @pytest.mark.parametrize(
@@ -79,75 +78,112 @@ def test_hum_folds_to_nothing_at_a_whole_number_of_cycles() -> None:
     assert folded_frequency(60, 0.001) == pytest.approx(60.0)
 
 
-def test_the_share_for_5_mv_and_100_mv_per_s() -> None:
-    params = {"e_step": 0.005, "scan_rate": 0.1}
-
-    sixty = cv_mains_share(params, 60)
-    fifty = cv_mains_share(params, 50)
-
-    assert (sixty.share, sixty.cycles) == (0.386, 1)
-    assert (fifty.share, fifty.cycles) == (0.4632, 1)
-    assert sixty.averaging_s == pytest.approx(1 / 60)
-
-
-def test_it_gives_the_share_that_was_measured_for_ca() -> None:
-    """0.373 at 0.1 s removed the hum on the instrument (two cycles)."""
-    fit = whole_cycle_share(0.1, 60)
-    assert fit.share == pytest.approx(0.373, abs=5e-4)
-    assert fit.cycles == 2
+def _mean_of_hum(
+    samples: int, interval: float, hz: float, phase: float
+) -> float:
+    """A stored point of pure hum, worked out sample by sample."""
+    return sum(
+        math.sin(2 * math.pi * hz * k * interval + phase)
+        for k in range(samples)
+    ) / samples
 
 
-@pytest.mark.parametrize("mains_hz", [50, 60])
-@pytest.mark.parametrize("scan_rate", [0.01, 0.02, 0.05, 0.08, 0.1, 0.12])
-@pytest.mark.parametrize("e_step", [0.004, 0.005, 0.0075, 0.01, 0.02])
-def test_a_suggested_share_covers_whole_cycles(
+@pytest.mark.parametrize(
+    ("samples", "interval"), [(9, 0.0053724), (4, 0.0042979), (19, 0.0263)]
+)
+def test_what_a_mean_leaves_is_the_largest_point_over_all_phases(
+    samples: int, interval: float
+) -> None:
+    largest = max(
+        abs(_mean_of_hum(samples, interval, 60.0, k * math.pi / 500))
+        for k in range(1000)
+    )
+
+    assert hum_left(samples, interval, 60.0) == pytest.approx(largest, rel=1e-3)
+
+
+def test_samples_at_the_same_place_of_every_cycle_remove_nothing() -> None:
+    assert hum_left(3, 1 / 60, 60.0) == 1.0
+
+
+def test_five_millivolts_at_100_mv_per_s() -> None:
+    """9 steps of 0.537 mV; three cycles when the scan rate is 96.7 mV/s."""
+    fit = cv_mains_samples({"e_step": 0.005, "scan_rate": 0.1}, 60)
+
+    assert (fit.samples, fit.scan_rate, fit.cycles) == (9, 0.096703, 3)
+    assert fit.point_interval_s == pytest.approx(0.05, rel=1e-5)
+    assert fit.point_step_v == pytest.approx(0.0048352, abs=1e-7)
+
+
+def test_the_default_cv_removes_both_mains_frequencies() -> None:
+    fit = cv_mains_samples({}, 60)
+
+    assert (fit.samples, fit.scan_rate, fit.cycles) == (19, 0.102076, 6)
+    assert cv_mains_samples({}, 50).samples == 19
+    params = {KEY: fit.samples, "scan_rate": fit.scan_rate}
+    assert averages_out(params, 60) and averages_out(params, 50)
+
+
+@pytest.mark.parametrize("mains_hz", [60, 50])
+@pytest.mark.parametrize("scan_rate", [0.001, 0.005, 0.02, 0.05, 0.1, 0.2, 0.5])
+@pytest.mark.parametrize("e_step", [0.001, 0.002, 0.005, 0.01, 0.025, 0.1])
+def test_what_is_picked_removes_the_hum_and_can_be_run(
     e_step: float, scan_rate: float, mains_hz: int
 ) -> None:
-    params = {"e_step": e_step, "scan_rate": scan_rate}
-    interval = cv_point_interval(params)
-    fit = cv_mains_share(params, mains_hz)
-
-    cycles = mains_cycles(fit.share, interval, mains_hz)
-    assert cycles == pytest.approx(fit.cycles, rel=1e-3)
-    assert hum_left(cycles) < 0.001
-    # Never a shorter measurement than the instrument's default.
-    assert 0.25 <= fit.share <= LARGEST_SUGGESTED_SHARE
-    # And the fewest cycles that keep to that.
-    assert fit.cycles == 1 or fit.share * (1 - 1 / fit.cycles) < 0.25
-
-
-def test_a_point_shorter_than_a_cycle_is_refused_with_what_would_do() -> None:
-    params = {"e_step": 0.002, "scan_rate": 0.1}
-
-    with pytest.raises(ValueError) as caught:
-        cv_mains_share(params, 60)
-
-    message = str(caught.value)
-    assert "60 Hz mains cannot be averaged out here" in message
-    assert "21.5 ms" in message
-    assert "23.3 ms" in message
-    # The step and the scan rate it names do work.
-    step = float(re.search(r"e_step ([\d.]+) V or more", message)[1])
-    rate = float(re.search(r"([\d.]+) V/s or less", message)[1])
-    assert cv_mains_share({**params, "e_step": step}, 60).cycles == 1
-    assert cv_mains_share({**params, "scan_rate": rate}, 60).cycles == 1
-
-
-def test_hum_left() -> None:
-    assert hum_left(0) == 1.0
-    assert hum_left(1) == pytest.approx(0.0, abs=1e-12)
-    assert hum_left(2) == pytest.approx(0.0, abs=1e-12)
-    # The default share at 5 mV and 100 mV/s leaves nearly half of it.
-    default = mains_cycles(0.25, 0.048352, 60)
-    assert hum_left(default) == pytest.approx(0.44, abs=0.01)
-
-
-def test_describe_says_what_a_share_does() -> None:
-    text = describe_cv_share({"e_step": 0.005, "scan_rate": 0.1}, 0.386)
-
-    assert text["point_interval_s"] == pytest.approx(0.048352, abs=1e-6)
-    assert text["measuring_time_s"] == pytest.approx(
-        0.386 * REAL_ACQUISITION_SHARE * 0.048352, abs=1e-6
+    asked = {"e_step": e_step, "scan_rate": scan_rate}
+    try:
+        fit = cv_mains_samples(asked, mains_hz)
+    except ValueError as exc:
+        steps = re.findall(r"(0\.\d+) V", str(exc).split("Use ")[1])
+        assert steps, exc
+        # Each step the message names works, typed as it stands there.
+        for step in steps:
+            assert cv_mains_samples(
+                {"e_step": float(step), "scan_rate": scan_rate}, mains_hz
+            )
+        return
+    assert fit.scan_rate == pytest.approx(scan_rate, rel=0.05)
+    assert fit.point_step_v == pytest.approx(e_step, rel=0.10)
+    params = {**asked, KEY: fit.samples, "scan_rate": fit.scan_rate}
+    assert averages_out(params, mains_hz)
+    told = describe_cv_samples(params)
+    assert told["sample_interval_s"] >= 0.002
+    assert told["mains_cycles"][str(mains_hz)] == pytest.approx(
+        fit.cycles, abs=0.02, rel=1e-3
     )
-    assert text["mains_cycles"]["60"] == pytest.approx(1.0, abs=0.001)
-    assert text["mains_cycles"]["50"] == pytest.approx(0.833, abs=0.001)
+    left = max(
+        abs(
+            _mean_of_hum(
+                fit.samples, told["point_interval_s"] / fit.samples,
+                mains_hz, phase / 10,
+            )
+        )
+        for phase in range(63)
+    )
+    assert left < 0.04
+
+
+def test_a_step_that_does_not_fit_is_refused_with_ones_that_do() -> None:
+    with pytest.raises(ValueError, match="Use an e_step of 0.0032 V or 0.0059 V"):
+        cv_mains_samples({"e_step": 0.005, "scan_rate": 0.2}, 60)
+
+
+def test_the_point_time_with_samples_is_that_of_all_of_them() -> None:
+    interval = cv_point_interval(
+        {"e_step": 0.005, "scan_rate": 0.096703, KEY: 9}
+    )
+    assert interval == pytest.approx(0.05, rel=1e-5)
+
+
+def test_a_cv_without_samples_averages_nothing() -> None:
+    assert averages_out({"e_step": 0.005}, 60) is None
+    assert describe_cv_samples({"e_step": 0.005}) is None
+
+
+def test_the_description_is_in_numbers() -> None:
+    told = describe_cv_samples({"e_step": 0.005, "scan_rate": 0.1, KEY: 9})
+
+    assert told["samples_per_point"] == 9
+    assert told["sample_interval_s"] == pytest.approx(0.005372, abs=1e-6)
+    assert told["mains_cycles"] == {"60": 2.901, "50": 2.418}
+    assert told["hum_left"]["60"] == pytest.approx(0.04, abs=0.001)

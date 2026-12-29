@@ -30,7 +30,7 @@ def _cv(
     noise_a: float = 2e-10,
     arrival: float = 1.0,
     status: int = 0,
-    share: float | None = None,
+    samples: int | None = None,
 ) -> MeasurementResult:
     """A CV from 0 V to *vertex* and back, with hum of half-height *hum_a*."""
     params = {
@@ -38,9 +38,9 @@ def _cv(
         "e_step": e_step, "scan_rate": scan_rate, "n_scans": n_scans,
         "cr": "63u", "bw_hz": 10,
     }
-    if share is not None:
-        params["acquisition_frac"] = share
     step, interval = real_cv_step(e_step), cv_point_interval(params)
+    if samples is not None:
+        params.update(samples_per_point=samples, bw_hz=400)
     up = np.arange(0.0, vertex + step / 2, step)
     sweep = np.concatenate([up, up[-2::-1]])
     direction = np.concatenate([np.ones(len(up)), -np.ones(len(up) - 1)])
@@ -208,23 +208,36 @@ def test_the_note_names_the_remedy() -> None:
     assert "60 Hz mains" in note
     assert "2.05 Hz" in note
     assert "mains_hz=60" in note
-    assert "0.386" in note
+    assert "9 fast samples over 3 whole mains cycle(s)" in note
+    assert "scan_rate 0.096703" in note
     assert "charger" in note
 
 
-def test_the_note_does_not_repeat_a_remedy_already_used() -> None:
-    note = cv_noise(_cv(hum_a=100e-9, share=0.386), [1])["note"]
+def test_samples_that_miss_whole_cycles_are_named_as_the_cause() -> None:
+    """9 samples at exactly 100 mV/s: 2.90 cycles, which leaves about 4%."""
+    note = cv_noise(_cv(hum_a=100e-9, samples=9), [1])["note"]
 
-    assert "mains_hz=60" not in note
-    assert "already" in note
+    assert "The run's 9 samples per point cover 2.90 mains cycles" in note
+    assert "mains_hz=60" in note
 
 
-def test_the_note_says_when_no_share_fits() -> None:
-    # A point every 21.5 ms: no whole 60 Hz cycle fits in it.
+def test_the_note_names_a_step_when_no_samples_fit() -> None:
+    # A point every 21.5 ms: no whole 60 Hz cycle is near it.
     note = cv_noise(_cv(hum_a=100e-9, e_step=0.002), [1])["note"]
 
     assert "mains_hz=60" not in note
-    assert "larger e_step or a lower scan_rate" in note
+    assert "Use an e_step of" in note
+
+
+def test_a_run_over_whole_cycles_is_called_averaged_out() -> None:
+    result = _cv(scan_rate=0.096703, samples=9)
+    noise = cv_noise(result, [1])
+
+    assert noise["per_channel"]["1"]["mains"]["60"] == {"verdict": "averaged_out"}
+    # 3 cycles of 60 Hz are 2.5 of 50 Hz: that one is still looked for.
+    assert noise["per_channel"]["1"]["mains"]["50"]["verdict"] == "not_found"
+    assert noise["noise_ok"] is True
+    assert "averaged out in channel(s) ['1']" in noise["note"]
 
 
 def test_a_ca_result_has_no_mains_lines() -> None:

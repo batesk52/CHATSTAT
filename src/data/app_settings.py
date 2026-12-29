@@ -34,6 +34,7 @@ __all__ = [
     "get_electrode_presets_path",
     "get_export_dir",
     "get_last_preset_file",
+    "get_mains_cancelling_hz",
     "get_mcp_server_enabled",
     "get_mcp_server_port",
     "get_mcp_server_token",
@@ -46,6 +47,7 @@ __all__ = [
     "set_electrode_presets_path",
     "set_export_dir",
     "set_last_preset_file",
+    "set_mains_cancelling_hz",
     "set_mcp_server_enabled",
 ]
 
@@ -60,6 +62,7 @@ _DEFAULT_SETTINGS_FILE = os.path.join(
 
 _LAST_PRESET_FILE_KEY = "last_preset_file"
 _EXPORT_DIR_KEY = "export_dir"
+_MAINS_CANCELLING_KEY = "mains_cancelling_hz"
 _AGENT_API_KEY_KEY = "agent_api_key"
 _AGENT_MODEL_KEY = "agent_model"
 _AGENT_MAX_POTENTIAL_KEY = "agent_max_abs_potential_v"
@@ -154,6 +157,29 @@ def set_last_preset_file(
         data[_LAST_PRESET_FILE_KEY] = preset_file
     else:
         data.pop(_LAST_PRESET_FILE_KEY, None)
+    _write(data, path)
+
+
+def get_mains_cancelling_hz(path: Optional[str] = None) -> Optional[int]:
+    """Return the mains frequency the window's switch cancels.
+
+    ``None`` is off, which is also what a missing or unusable value means.
+    """
+    value = _read(path).get(_MAINS_CANCELLING_KEY)
+    if isinstance(value, bool) or value not in (50, 60):
+        return None
+    return int(value)
+
+
+def set_mains_cancelling_hz(
+    mains_hz: Optional[int], path: Optional[str] = None
+) -> None:
+    """Remember the mains frequency of the switch (``None`` for off)."""
+    data = _read(path)
+    if mains_hz:
+        data[_MAINS_CANCELLING_KEY] = int(mains_hz)
+    else:
+        data.pop(_MAINS_CANCELLING_KEY, None)
     _write(data, path)
 
 

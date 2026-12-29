@@ -127,9 +127,9 @@ def _ca_step(samples=None, **params) -> SequenceStep:
     )
 
 
-def _cv_step() -> SequenceStep:
+def _swv_step() -> SequenceStep:
     return SequenceStep.from_preset(
-        "cv", Preset(name="CV", technique="cv", params={}, channels=[1])
+        "swv", Preset(name="SWV", technique="swv", params={}, channels=[1])
     )
 
 
@@ -244,7 +244,7 @@ def test_a_step_seeded_from_a_preset_takes_its_value(qapp) -> None:
 
 
 def test_a_step_of_another_technique_has_no_field(qapp) -> None:
-    widget = SequenceStepWidget(_cv_step())
+    widget = SequenceStepWidget(_swv_step())
 
     assert KEY not in widget._params._widgets  # noqa: SLF001
     assert KEY not in widget._params.get_params()  # noqa: SLF001
@@ -256,7 +256,7 @@ def test_a_step_of_another_technique_has_no_field(qapp) -> None:
 
 
 def test_the_sequence_file_round_trips_the_value(qapp, tmp_path) -> None:
-    panel, _ = _panel(tmp_path, _cv_step(), _ca_step(), _ca_step())
+    panel, _ = _panel(tmp_path, _swv_step(), _ca_step(), _ca_step())
     _field(panel._step_widgets()[2]).setText("50")  # noqa: SLF001
 
     path = str(tmp_path / "seq.mux16seq")
@@ -405,7 +405,7 @@ def test_the_question_names_the_first_steps_only(
 def test_run_is_refused_with_the_number_of_the_step(
     qapp, tmp_path, boxes, text: str, words: str
 ) -> None:
-    panel, engine = _panel(tmp_path, _cv_step(), _ca_step())
+    panel, engine = _panel(tmp_path, _swv_step(), _ca_step())
     _field(panel._step_widgets()[1]).setText(text)  # noqa: SLF001
     started: list[bool] = []
     panel.sequence_started.connect(lambda: started.append(True))
@@ -478,7 +478,7 @@ def test_a_step_whose_interval_was_shortened_is_refused(
 def test_the_key_on_a_step_of_another_technique_is_still_refused(
     qapp, tmp_path, boxes
 ) -> None:
-    step = _cv_step()
+    step = _swv_step()
     step.params[KEY] = 50
     panel, engine = _panel(tmp_path, step)
 
@@ -487,7 +487,7 @@ def test_the_key_on_a_step_of_another_technique_is_still_refused(
     assert engine.started == []
     (message,) = boxes
     assert "Invalid Sequence" in message
-    assert "samples_per_point is offered for ['ca'] only" in message
+    assert "samples_per_point is offered for ['ca', 'cv'] only" in message
 
 
 # ---------------------------------------------------------------------------

@@ -382,11 +382,13 @@ class MeasurementResult:
         electrode_config_mode: Wiring mode in effect for the run
             (``"external"`` / ``"on_board"`` / ``"manual"``). Defaults
             to ``"external"`` to match ``TechniqueConfig``.
-        samples_left_out: For a CA run with ``samples_per_point``: per
-            channel, how many samples were measured but not stored because
-            they did not fill a point (0 when none). Empty for every other
-            run.
-        samples_late: For a CA run: per channel, how many samples the
+        samples_left_out: For a CA or CV run with ``samples_per_point``:
+            per channel, how many samples were measured but not stored
+            because they did not fill a point (0 when none). A CV always
+            has some, before each turn and at the end of a scan. Empty for
+            every other run.
+        samples_late: For a CA run, and a CV run with
+            ``samples_per_point``: per channel, how many samples the
             instrument flagged "timing not met" (with ``samples_per_point``
             the fast samples, also those that are averaged away). Holds
             only channels that had one, so it is empty for a run that kept
@@ -406,9 +408,12 @@ class MeasurementResult:
 
     @property
     def left_out_note(self) -> str:
-        """Return a sentence about samples left out, or ``""`` for none."""
+        """Return a sentence about samples left out, or ``""`` for none.
+
+        Also ``""`` for a CV, which leaves some out in every run.
+        """
         total = sum(self.samples_left_out.values())
-        if not total:
+        if not total or self.technique.lower() == "cv":
             return ""
         return (
             f"{total} sample(s) left out: they did not fill a point of "
@@ -421,6 +426,12 @@ class MeasurementResult:
         total = sum(self.samples_late.values())
         if not total:
             return ""
+        if self.technique.lower() == "cv":
+            return (
+                f"{total} sample(s) late: the instrument did not keep the "
+                "interval, so points cover more time than planned and mains "
+                "hum may not average out (try a larger bandwidth)"
+            )
         return (
             f"{total} sample(s) late: the instrument did not keep the "
             "interval, and the times from the first one on are estimates"

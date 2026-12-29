@@ -93,11 +93,13 @@ from src.data.app_settings import (
     get_agent_model,
     get_export_dir,
     get_last_preset_file,
+    get_mains_cancelling_hz,
     set_agent_api_key,
     set_agent_memory_dir,
     set_agent_model,
     set_electrode_presets_path,
     set_export_dir,
+    set_mains_cancelling_hz,
 )
 from src.data.electrode_presets import (
     ElectrodePreset,
@@ -121,11 +123,12 @@ from src.gui.agent_dock import (
 )
 from src.gui.eis_plot_container import EISPlotContainer
 from src.gui.mcp_controls import McpServerControl
-from src.gui.parameter_form import left_over_notice
+from src.gui.parameter_form import left_over_notice, with_form_names
 from src.gui.plot_widget import LivePlotWidget
 from src.gui.sequence_panel import SequencePanel
 from src.gui.toggle_switch import ToggleSwitch
 from src.gui.workers import ConnectWorker
+from src.techniques.mains_cancel import NOT_POSSIBLE
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +302,9 @@ class MainWindow(QMainWindow):
             setups=lambda: self._electrode_mgr.get_all()
         )
         self._preset_file_problem = ""
+        # The mains frequency the switch in the Technique panel cancels. A
+        # plain value, because the agent's tools read it from their thread.
+        self._mains_hz = get_mains_cancelling_hz()
         # Auto-load the last-used external preset file (sequencer feature) when
         # one was remembered and still exists; otherwise the default
         # per-user store stays active.
@@ -568,9 +574,9 @@ class MainWindow(QMainWindow):
         ``_run_in_progress`` is set, so the technique change does not
         touch the plot tabs. Values the panel cannot show (for example a
         current range its list does not hold) are named in the status bar
-        and the field keeps its old value. An optional field (the
-        measuring share of CA and CV, the CA samples per point) shows the
-        run's value and is emptied when the run has none, so it never shows a setting
+        and the field keeps its old value. An optional field (the CA
+        measuring share, the samples per point) shows the run's value
+        and is emptied when the run has none, so it never shows a setting
         the run did not use. Display only: a failure is logged and never
         affects the run.
         """
@@ -682,6 +688,8 @@ class MainWindow(QMainWindow):
         self._update_log_switch_labels(False)
 
         self._tech_panel = TechniquePanel()
+        self._tech_panel.mains_switch.set_mains_hz(get_mains_cancelling_hz())
+        self._tech_panel.mains_switch.changed.connect(self._on_mains_switch)
         layout.addWidget(self._tech_panel)
 
         # Electrode setup (pick by name) sits between Technique and the
@@ -805,7 +813,9 @@ class MainWindow(QMainWindow):
         # the Setup row (read on every call, so a setup saved in the GUI
         # is visible to the agent at once).
         self._agent_registry = build_registry(
-            self._agent_adapter, setups=self._electrode_setups_for_agent
+            self._agent_adapter,
+            setups=self._electrode_setups_for_agent,
+            mains_switch=lambda: self._mains_hz,
         )
         # Every conversation documents itself: one JSON Lines file under
         # ~/.emstat_pico_mux16/agent_sessions/, opened on the first
@@ -1084,6 +1094,9 @@ class MainWindow(QMainWindow):
             engine=self._engine,
             connection_provider=self._sequence_connection,
             export_base_provider=self._sequence_export_base,
+        )
+        self._sequence_panel.set_mains_provider(
+            self._tech_panel.mains_switch.mains_hz
         )
         self._sequence_panel.sequence_started.connect(
             self._on_sequence_started
@@ -1467,6 +1480,33 @@ class MainWindow(QMainWindow):
             return True
         return False
 
+    def _start_anyway(self, title: str, notice: str) -> bool:
+        """Ask whether to start a run despite *notice*."""
+        reply = QMessageBox.question(
+            self,
+            title,
+            f"{notice}\n\nStart anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            self.statusBar().showMessage(f"Not started: {notice}")
+            return False
+        # An agent can take the instrument or disconnect it while the
+        # question is open. (start_measurement refuses a busy engine.)
+        return not self._start_refused()
+
+    @pyqtSlot(int)
+    def _on_mains_switch(self, mains_hz: int) -> None:
+        """Keep the choice for the agent's runs and the next start."""
+        self._mains_hz = mains_hz or None
+        set_mains_cancelling_hz(self._mains_hz)
+        self.statusBar().showMessage(
+            f"Mains noise cancelling: {mains_hz} Hz."
+            if mains_hz
+            else "Mains noise cancelling is off."
+        )
+
     @pyqtSlot()
     def _on_start_measurement(self) -> None:
         """Gather config from panels and start the measurement engine."""
@@ -1476,8 +1516,8 @@ class MainWindow(QMainWindow):
         technique = self._tech_panel.selected_technique()
         params = self._tech_panel.get_params()
 
-        # An optional field (the measuring share of CA and CV, the CA
-        # samples per point) that holds a value which cannot be used: refuse here, in
+        # An optional field (the CA measuring share, the samples per
+        # point) that holds a value which cannot be used: refuse here, in
         # the form's words. The run must never start with the setting
         # left out instead.
         problem = self._tech_panel.param_problem()
@@ -1499,25 +1539,21 @@ class MainWindow(QMainWindow):
             return
         mode = wiring_mode_for(re_ce_channels)
 
+        # Mains noise cancelling: the run gets the settings it needs, and
+        # the form keeps showing what the person typed.
+        mains = self._tech_panel.mains_settings()
+        if mains is not None:
+            params = mains.params
+            if mains.state == NOT_POSSIBLE and not self._start_anyway(
+                "Mains Noise Not Cancelled", with_form_names(mains.message)
+            ):
+                return
+
         # Samples per point: say so now if the end of the run will not
         # fill a point. The run is still allowed.
         notice = left_over_notice(technique, params)
-        if notice:
-            reply = QMessageBox.question(
-                self,
-                "Samples Will Be Left Out",
-                f"{notice}\n\nStart anyway?",
-                QMessageBox.StandardButton.Yes
-                | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                self.statusBar().showMessage(f"Not started: {notice}")
-                return
-            # An agent can take the instrument or disconnect it while the
-            # question is open. (start_measurement refuses a busy engine.)
-            if self._start_refused():
-                return
+        if notice and not self._start_anyway("Samples Will Be Left Out", notice):
+            return
 
         # Build auto-save config purely from the GUI toggle — auto-save is
         # fully opt-in for every technique (no forced provenance saves).
@@ -2302,9 +2338,9 @@ class MainWindow(QMainWindow):
             )
             return
         # A preset is a whole configuration: an optional field it does
-        # not name (the measuring share of CA and CV, the CA samples per
-        # point) is emptied, not left as it was, and the CA range
-        # selection goes back to "auto".
+        # not name (the CA measuring share, the samples per point) is
+        # emptied, not left as it was, and the CA range selection goes
+        # back to "auto".
         self._tech_panel.set_params(preset.params, complete=True)
 
         # Restore the preset's wiring into the table. A preset that names

@@ -22,7 +22,11 @@ from typing import Any, Optional
 
 import numpy as np
 
-from src.techniques.mains import MAINS_FREQUENCIES, folded_frequency
+from src.techniques.mains import (
+    MAINS_FREQUENCIES,
+    averages_out,
+    folded_frequency,
+)
 from src.techniques.scripts import technique_params
 
 #: Points per window: the preferred, the longest (for a slow wave) and the
@@ -165,9 +169,13 @@ def _line(
 
 
 def _channel_lines(
-    points: list[Any], scan_rate: float
+    points: list[Any], scan_rate: float, removed: dict[int, bool]
 ) -> tuple[Optional[float], dict[str, dict[str, Any]]]:
-    """Return ``(point interval, {"60": line, "50": line})`` of one channel."""
+    """Return ``(point interval, {"60": line, "50": line})`` of one channel.
+
+    ``removed`` says for each mains frequency whether every point is a mean
+    over whole cycles of it.
+    """
 
     def refused(reason: str) -> dict[str, dict[str, Any]]:
         return {
@@ -207,7 +215,11 @@ def _channel_lines(
         return interval, refused("point_rate")
 
     lines = {
-        str(hz): _line(current, sweeps, interval, hz)
+        str(hz): (
+            {"verdict": "averaged_out"}
+            if removed[hz]
+            else _line(current, sweeps, interval, hz)
+        )
         for hz in MAINS_FREQUENCIES
     }
     # Two mains frequencies that fold to nearly the same place both see the
@@ -240,6 +252,9 @@ def cv_mains_ripple(result: Any) -> dict[str, Any]:
         * ``"elevated"`` - hum, 0.1% of the current span or more;
         * ``"small"`` - hum, but smaller than that;
         * ``"not_found"`` - nothing there that stands out;
+        * ``"averaged_out"`` - every point is the mean of samples over a
+          whole number of cycles (``samples_per_point``), which removes it.
+          What is left folds to 0 Hz, so this is worked out, not measured;
         * ``"hidden"`` - it folds to so slow a wave that it cannot be told
           from the curve;
         * ``"not_separable"`` - 60 Hz and 50 Hz fold to the same place and
@@ -261,6 +276,10 @@ def cv_mains_ripple(result: Any) -> dict[str, Any]:
         scan_rate = 0.0
     if not math.isfinite(scan_rate) or scan_rate <= 0:
         return {"folding": None, "per_channel": {}}
+    try:
+        removed = {hz: bool(averages_out(params, hz)) for hz in MAINS_FREQUENCIES}
+    except ValueError:  # settings no run can have
+        removed = dict.fromkeys(MAINS_FREQUENCIES, False)
 
     by_channel: dict[int, list[Any]] = {}
     for point in result.data_points:
@@ -270,7 +289,9 @@ def cv_mains_ripple(result: Any) -> dict[str, Any]:
     folding: Optional[dict[str, float]] = None
     per_channel: dict[str, dict[str, dict[str, Any]]] = {}
     for channel in sorted(by_channel):
-        interval, lines = _channel_lines(by_channel[channel], scan_rate)
+        interval, lines = _channel_lines(
+            by_channel[channel], scan_rate, removed
+        )
         per_channel[str(channel)] = lines
         if folding is None and interval is not None:
             folding = {

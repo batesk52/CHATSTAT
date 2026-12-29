@@ -95,7 +95,7 @@ def _frac_lines(script: list[str]) -> list[str]:
 
 def test_the_key_and_where_it_is_offered() -> None:
     assert ACQUISITION_FRAC_KEY == "acquisition_frac"
-    assert ACQUISITION_FRAC_TECHNIQUES == ("ca", "cv")
+    assert ACQUISITION_FRAC_TECHNIQUES == ("ca",)
     # CA has a second optional parameter since samples_per_point.
     assert optional_params("ca") == ("acquisition_frac", "samples_per_point")
     assert optional_params("CA") == ("acquisition_frac", "samples_per_point")
@@ -286,7 +286,7 @@ def test_the_refusal_names_the_value_and_the_default() -> None:
     sorted(set(_TECHNIQUE_REGISTRY) - set(ACQUISITION_FRAC_TECHNIQUES)),
 )
 def test_it_is_refused_for_every_other_technique(technique: str) -> None:
-    assert optional_params(technique) == ()
+    assert "acquisition_frac" not in optional_params(technique)
     with pytest.raises(ValueError, match="acquisition_frac is offered for"):
         validate_acquisition_frac(technique, {"acquisition_frac": 0.3333})
     with pytest.raises(ValueError, match="acquisition_frac is offered for"):
@@ -297,7 +297,7 @@ def test_it_is_refused_for_every_other_technique(technique: str) -> None:
 
 def test_a_missing_key_and_non_dict_params_mean_not_set() -> None:
     assert validate_acquisition_frac("ca", {}) is None
-    assert validate_acquisition_frac("swv", {"cr": "2u"}) is None
+    assert validate_acquisition_frac("cv", {"cr": "2u"}) is None
     assert validate_acquisition_frac("ca", None) is None
     assert validate_acquisition_frac("CA", {"acquisition_frac": 0.25}) == 0.25
 

@@ -16,6 +16,10 @@ Each lesson follows this pattern:
   **Mistake:** The noise check called CVs clean that had a wave of 20 to 130 nA in them, plain to see on the plot. Its ripple index read 0.0.
   **Root Cause:** The index takes a short running median off and looks at what is left, so it sees scatter from point to point only. 60 Hz sampled every 48 ms is a wave of 24 points and went into the "trend". The note did say that a clean reading is no guarantee, but the verdict field said "clean", and the field is what gets read.
   **Rule:** For a known disturbance in sampled data, work out where sampling puts it from the real point time (not the nominal one) and look there. Try a noise check on saved files a person has called noisy, and at made-up frequencies in many files for false alarms, not on made-up curves only. When a check cannot see something, the verdict must say so, not only the note.
+- **Date:** 2026-12-29
+  **Mistake:** The CV got the measuring share, which rests on a factor measured on another technique, one day after CA had moved to sampling and averaging to be free of that factor. The user had to point it out.
+  **Root Cause:** The option was the nearest existing one, so it was extended without asking why CA had been given a second one.
+  **Rule:** Before a setting is carried to another technique, read why the last one was added. When two ways exist, offer the one that needs no measured constant, and name the constant if there is one.
 
 - **Date:** 2026-12-23
   **Mistake:** The run after a cut-off fast read began with 107 points of the cut-off run (3,107 points instead of 3,000). `send_script` cleared the receive buffer once, 0.3 s after the abort command.

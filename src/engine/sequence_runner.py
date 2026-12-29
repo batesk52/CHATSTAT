@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Optional
 
@@ -45,6 +45,7 @@ from src.data.exporters import make_sequence_dir, sequence_step_dirname
 from src.data.models import AutoSaveConfig, TechniqueConfig
 from src.data.presets import PresetManager
 from src.data.sequence import Sequence, build_config
+from src.techniques.mains_cancel import cancel_mains
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ class SequenceRunner(QObject):
         base_export_dir: Optional[str] = None,
         auto_save_all: bool = False,
         parent: Optional[QObject] = None,
+        mains_hz: Optional[int] = None,
     ) -> "SequenceRunner":
         """Build a runner by resolving a sequence against a preset store.
 
@@ -168,6 +170,9 @@ class SequenceRunner(QObject):
                 toggle — every entry auto-saves.  Auto-save is fully
                 opt-in: with the toggle off, nothing auto-saves.
             parent: Optional Qt parent.
+            mains_hz: The mains frequency to keep out of every step that
+                allows it (``mains_cancel.cancel_mains``); ``None`` runs the
+                steps as they are.
 
         Returns:
             A ready-to-:meth:`start` ``SequenceRunner``.
@@ -201,6 +206,13 @@ class SequenceRunner(QObject):
             for rep in range(repeat):
                 # Fresh config per entry (no aliasing across repeats).
                 config = build_config(step, preset)
+                if mains_hz is not None:
+                    config = replace(
+                        config,
+                        params=cancel_mains(
+                            config.technique, config.params, mains_hz
+                        ).params,
+                    )
                 if seq_dir is not None and auto_save_all:
                     config.auto_save = AutoSaveConfig(
                         enabled=True,

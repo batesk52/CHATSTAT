@@ -47,6 +47,7 @@ from src.data.models import (
     ON_BOARD_RE_CE_CHANNEL,
 )
 from src.data.presets import PresetManager
+from src.techniques.mains_cancel import MainsSettings
 from src.techniques.scripts import supported_techniques, technique_params
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,7 @@ _TECHNIQUE_LABELS: dict[str, str] = {
 # src/gui/parameter_form.py (the single authority shared with the
 # sequence step editor); aliases kept for in-module readability.
 from src.gui.optional_number_edit import OptionalNumberEdit  # noqa: E402
+from src.gui.mains_switch import MainsSwitch  # noqa: E402
 from src.gui.parameter_form import (  # noqa: E402
     BANDWIDTH_HZ as _BANDWIDTH_HZ,
     CURRENT_RANGES as _CURRENT_RANGES,
@@ -455,6 +457,12 @@ class TechniquePanel(QGroupBox):
         selector_row.addWidget(self._technique_combo, 1)
         layout.addLayout(selector_row)
 
+        # One switch for every technique; it says what it does to the run
+        # set up below, so it follows every change of the form.
+        self.mains_switch = MainsSwitch()
+        layout.addWidget(self.mains_switch)
+        self.params_changed.connect(self._refresh_mains_switch)
+
         # Parameter area (flat — the outer Settings dock scrolls).
         self._param_container = QWidget()
         self._param_layout = QGridLayout(self._param_container)
@@ -480,11 +488,11 @@ class TechniquePanel(QGroupBox):
     def get_params(self) -> dict[str, Any]:
         """Collect current parameter values from the fields.
 
-        An optional field left empty (the measuring share of CA and CV,
-        the CA samples per point) gives no key at all, so the run's
-        script is unchanged. A value in it that cannot be used is
-        returned as typed; :meth:`param_problem` names it and
-        ``TechniqueConfig`` refuses it.
+        An optional field left empty (the CA measuring share, the
+        samples per point) gives no key at all, so the run's script is
+        unchanged. A value in it that cannot be used is returned as
+        typed; :meth:`param_problem` names it and ``TechniqueConfig``
+        refuses it.
 
         Returns:
             Dict mapping parameter names to their current values.
@@ -499,6 +507,16 @@ class TechniquePanel(QGroupBox):
         replaced by the default.
         """
         return optional_param_problem(
+            self.selected_technique(), self.get_params()
+        )
+
+    def mains_settings(self) -> Optional[MainsSettings]:
+        """Return the settings the mains switch runs, or None when off."""
+        self._refresh_mains_switch()
+        return self.mains_switch.settings()
+
+    def _refresh_mains_switch(self) -> None:
+        self.mains_switch.show_for(
             self.selected_technique(), self.get_params()
         )
 
@@ -530,11 +548,11 @@ class TechniquePanel(QGroupBox):
           extra item, so they never pile up). A current range the list
           does not hold is never added.
 
-        An optional field (the measuring share of CA and CV, the CA
-        samples per point) is different, because it can show anything: a
-        number is shown, ``None`` empties it, and a value that cannot be
-        used is shown as it is, so the next Start refuses it instead of
-        running with another value.
+        An optional field (the CA measuring share, the samples per
+        point) is different, because it can show anything: a number is
+        shown, ``None`` empties it, and a value that cannot be used is
+        shown as it is, so the next Start refuses it instead of running
+        with another value.
 
         Args:
             params: Dict mapping parameter names to values.
@@ -825,6 +843,7 @@ class TechniquePanel(QGroupBox):
 
         # Add vertical spacer at the bottom
         self._param_layout.setRowStretch(row, 1)
+        self._refresh_mains_switch()
 
     def _create_param_widget(
         self, name: str, default: Any

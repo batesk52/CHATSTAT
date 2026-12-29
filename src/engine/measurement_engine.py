@@ -48,6 +48,7 @@ from src.data.models import (
     TechniqueConfig,
     visit_metadata,
 )
+from src.techniques.cv_sampling import TurnDetector
 from src.techniques.scripts import (
     SAMPLES_PER_POINT_KEY,
     generate,
@@ -195,7 +196,7 @@ class MeasurementEngine(QThread):
     Signals:
         data_point_ready(DataPoint): Emitted for every stored data point:
             one per decoded packet, or one per averaged group of packets
-            (a ``ca_alt_mux`` channel visit, a CA block of
+            (a ``ca_alt_mux`` channel visit, a CA or CV block of
             ``samples_per_point``).  Connect to a plot widget for live
             updates.
         measurement_started(str): Emitted once the script is sent to
@@ -484,6 +485,9 @@ class MeasurementEngine(QThread):
         # key is absent: every sample is then stored as it comes, and none
         # of the averaging below runs. generate() has checked the value.
         samples_per_point = validate_samples_per_point(technique, params)
+        # In a CV the small potential step does the same (cv_sampling), and
+        # a block never spans a turn of the sweep.
+        sweep = TurnDetector()
         # CA only: the interval the script gives the instrument. Sample
         # times are counted in it (see the packet branch below). Every
         # other technique keeps the time a line arrived.
@@ -549,7 +553,7 @@ class MeasurementEngine(QThread):
                 1, int(params.get("samples_per_visit", 1))
             )
             # Each entry: (time, values, overload, range index, status bits).
-            # Also holds the samples of a CA block (samples_per_point); a
+            # Also holds the samples of a block (samples_per_point); a
             # new round starts with an empty one.
             avg_buffer: list[_Sample] = []
             # CA: the time the first sample of the channel's run arrived,
@@ -732,6 +736,25 @@ class MeasurementEngine(QThread):
                             counts[current_channel] = (
                                 counts.get(current_channel, 0) + 1
                             )
+                    elif samples_per_point is not None:
+                        # CV: a point holds samples of one sweep direction
+                        # and of one side of a pause.
+                        resumed = self._resume_count != resumes_seen
+                        resumes_seen = self._resume_count
+                        if (
+                            sweep.turned(result.values.get("set_potential"))
+                            or resumed
+                        ):
+                            self._drop_unfinished_block(
+                                avg_buffer, samples_per_point, current_channel
+                            )
+                        if (
+                            result.current_status or 0
+                        ) & STATUS_TIMING_NOT_MET:
+                            counts = self.result.samples_late
+                            counts[current_channel] = (
+                                counts.get(current_channel, 0) + 1
+                            )
                     if current_channel not in logged_first_packet:
                         logged_first_packet.add(current_channel)
                         logger.debug(
@@ -754,9 +777,9 @@ class MeasurementEngine(QThread):
                     current_status = result.current_status
                     # ca_alt_mux with samples_per_visit > 1: buffer the
                     # N packets per visit and emit a single averaged
-                    # DataPoint on END_LOOP. CA with samples_per_point:
-                    # emit one for every N packets. Otherwise emit
-                    # immediately.
+                    # DataPoint on END_LOOP. CA and CV with
+                    # samples_per_point: emit one for every N packets.
+                    # Otherwise emit immediately.
                     if (
                         technique == "ca_alt_mux"
                         and samples_per_visit > 1
@@ -771,10 +794,10 @@ class MeasurementEngine(QThread):
                             )
                         )
                     elif samples_per_point is not None:
-                        # CA with samples_per_point: one stored point
-                        # for every N samples, at the counted time of the
-                        # block's last sample. Stored points are so
-                        # exactly t_interval apart.
+                        # One stored point for every N samples, at the time
+                        # of the block's last sample. In CA that is a
+                        # counted time, so stored points are exactly
+                        # t_interval apart; in a CV it is the arrival.
                         avg_buffer.append(
                             (
                                 elapsed,
@@ -827,10 +850,10 @@ class MeasurementEngine(QThread):
                         # counts from its own first sample.
                         run_t0 = None
                         samples_counted = 0
+                        sweep = TurnDetector()
                         if samples_per_point is not None:
-                            # CA with samples_per_point: samples that do
-                            # not fill a block are dropped, never stored
-                            # as a short one.
+                            # Samples that do not fill a block are
+                            # dropped, never stored as a short one.
                             self._drop_unfinished_block(
                                 avg_buffer, samples_per_point, current_channel
                             )
@@ -993,13 +1016,14 @@ class MeasurementEngine(QThread):
     def _drop_unfinished_block(
         self, samples: list[_Sample], block_size: int, channel: int
     ) -> None:
-        """Drop the samples of a CA block that was not filled, and count them.
+        """Drop the samples of a block that was not filled, and count them.
 
-        A CA run with ``samples_per_point`` stores a point only for a full
+        A run with ``samples_per_point`` stores a point only for a full
         block. What is left when a channel's run or a round ends (a run
-        that was aborted or cut off), or when the run was halted and
-        resumed, is never stored as a short block: its mean would cover
-        another stretch of time than every other point. The number goes into
+        that was aborted or cut off), when the run was halted and resumed,
+        or when the sweep of a CV turns, is never stored as a short block:
+        its mean would cover another stretch of time than every other
+        point. The number goes into
         ``result.samples_left_out``, from where the window, the saved files
         and the agent's result take it.
 
