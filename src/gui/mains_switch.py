@@ -5,7 +5,8 @@ what the switch does to the run set up in the form, or why it can do nothing
 for it, and follows every change of the form. The form keeps the values the
 person typed; the settings the switch adds are applied when a run starts
 (``src/techniques/mains_cancel.py``), so a preset saved with the switch on is
-the same as one saved with it off.
+the same as one saved with it off. When an agent's run says itself which hum
+to cancel, the switch shows that from the start of the run, like the form.
 """
 
 from __future__ import annotations
@@ -87,6 +88,14 @@ class MainsSwitch(QWidget):
     def set_mains_hz(self, mains_hz: Optional[int]) -> None:
         """Set the switch; a frequency it does not offer turns it off."""
         self._combo.setCurrentIndex(max(0, self._combo.findData(mains_hz or 0)))
+
+    def show_run(self, mains_hz: Optional[int]) -> None:
+        """Show what an agent's run cancels, without sending ``changed``."""
+        self.blockSignals(True)
+        try:
+            self.set_mains_hz(mains_hz)
+        finally:
+            self.blockSignals(False)
 
     def note(self) -> str:
         """Return the line shown below the switch (empty when off)."""

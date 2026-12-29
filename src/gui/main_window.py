@@ -579,8 +579,11 @@ class MainWindow(QMainWindow):
         and is emptied when the run has none, so it never shows a setting
         the run did not use. The electrode table shows the run's working
         electrodes and their RE/CE, so **Start** then measures the same
-        cell and not the one the person picked before. Display only: a
-        failure is logged and never affects the run.
+        cell and not the one the person picked before. The mains switch
+        shows the frequency the agent gave; it counts for the next runs,
+        as the form does, and the person's saved choice comes back at the
+        next start of the application. Display only: a failure is logged
+        and never affects the run.
         """
         config = self._pending_agent_config
         if config is None:
@@ -613,6 +616,10 @@ class MainWindow(QMainWindow):
             self._wiring_panel.set_pairs(
                 config.channels, config.re_ce_channels
             )
+            if config.mains_hz is not None:
+                switch = self._tech_panel.mains_switch
+                switch.show_run(config.mains_hz)
+                self._mains_hz = switch.mains_hz()
             if skipped:
                 shown = ", ".join(
                     f"{name}={config.params[name]}" for name in skipped

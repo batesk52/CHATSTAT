@@ -183,8 +183,12 @@ def _cr_prop(technique: str | None = None) -> dict[str, Any]:
     }
 
 
-def _range_mode_prop() -> dict[str, Any]:
-    """Schema for the CA current-range mode."""
+def _range_mode_prop(technique: str) -> dict[str, Any]:
+    """Schema for the current-range mode of a CA or CV."""
+    averaged = (
+        " mains_hz sets 'fixed' by itself; give 'fixed' yourself with "
+        "samples_per_point." if technique == "cv" else ""
+    )
     return {
         "type": "string",
         "enum": list(RANGE_MODES),
@@ -198,6 +202,7 @@ def _range_mode_prop() -> dict[str, Any]:
             "fixed range a larger current overloads instead of moving to "
             "a larger range. Change it only when the user asks, or to "
             "check whether a step in a trace comes from a range switch."
+            + averaged
         ),
     }
 
@@ -248,7 +253,12 @@ _MAINS_HOW = {
         "smaller steps and the whole of each is measured, so more of the "
         "charging current is in the curve: compare peak currents, charges "
         "and capacitances only between CVs taken with the same "
-        "samples_per_point."
+        "samples_per_point and cr. It also sets range_mode 'fixed', because "
+        "a range switch puts a false step of up to 0.3 uA in such a curve: "
+        "give cr just above the largest current you expect. A smaller cr "
+        "overloads; a much larger one resolves small currents poorly. On "
+        "the instrument the averaging removed the hum; the held range has "
+        "not run there yet."
     ),
     "ca": (
         "Every stored point is then the mean of many fast samples over a "
@@ -260,7 +270,8 @@ _MAINS_HOW = {
         "for 60 Hz mains, and 25 or 12.5 Hz for 50 Hz. A frequency within "
         "5% of one of these is moved to it; any other, such as 25 Hz with "
         "60 Hz mains, is refused, because the peak height changes with the "
-        "frequency."
+        "frequency. On the instrument, with 60 Hz mains and plain buffer, "
+        "30 and 10 Hz were free of the hum that 25 Hz showed."
     ),
 }
 
@@ -279,8 +290,8 @@ def _mains_prop(technique: str) -> dict[str, Any]:
             "noise cancelling switch decides (off unless the user set it); 0 "
             "runs without it. Give it when the user asks for a run without "
             "hum or ripple. The run is refused when no settings near the "
-            "asked ones do it; the message says which would. Not run on the "
-            "instrument for this technique through this option yet."
+            "asked ones do it; the message says which would. The switch in "
+            "the window then shows what you gave here."
         ),
     }
 
@@ -517,6 +528,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
+                "range_mode": _range_mode_prop("cv"),
                 MAINS_ARG: _mains_prop("cv"),
                 SAMPLES_PER_POINT_KEY: _cv_samples_per_point_prop(),
             }),
@@ -580,7 +592,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
-                "range_mode": _range_mode_prop(),
+                "range_mode": _range_mode_prop("ca"),
                 MAINS_ARG: _mains_prop("ca"),
                 ACQUISITION_FRAC_KEY: _acquisition_frac_prop(),
                 SAMPLES_PER_POINT_KEY: _samples_per_point_prop(),
@@ -994,6 +1006,10 @@ def _make_measurement_handler(
         ):
             if option in args and args[option] is None:
                 del args[option]
+        # What the request itself says about hum goes along with the run, so
+        # the window's switch can show it. Left out, the switch stays.
+        asked = args.get(MAINS_ARG)
+        shown = {} if asked is None else {MAINS_ARG: asked}
         try:
             args, mains = _apply_mains(technique, args, mains_switch())
         except ValueError as exc:
@@ -1003,6 +1019,7 @@ def _make_measurement_handler(
             channels=channels,
             electrode_config_mode=mode,
             re_ce_channels=re_ce,
+            **shown,
         )
         if mains is not None and result.get("ok"):
             result = {**result, "mains_cancelling": mains}

@@ -1256,6 +1256,7 @@ class EngineAdapter:
         electrode_config_mode: Optional[str] = None,
         re_ce_channels: Optional[list[int]] = None,
         timeout: Optional[float] = None,
+        mains_hz: Optional[int] = None,
     ) -> dict[str, Any]:
         """Run one measurement to completion and return a summary.
 
@@ -1274,6 +1275,9 @@ class EngineAdapter:
             re_ce_channels: One RE/CE position per channel.
             timeout: Optional seconds to wait for completion before
                 failing with a timeout error result.
+            mains_hz: The mains frequency the request asked to cancel, for
+                the window's switch to show. *params* already carry the
+                settings that do it.
 
         Returns:
             On success a compact summary dict (``ok=True``, technique,
@@ -1303,6 +1307,7 @@ class EngineAdapter:
             config = build_technique_config(technique, merged)
         except ValueError as exc:
             return self._error(technique, str(exc))
+        config.mains_hz = mains_hz
 
         # Operator limits: the whole request (defaults included) is checked
         # before any script exists. An over-limit request is refused, never

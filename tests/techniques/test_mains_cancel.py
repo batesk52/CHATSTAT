@@ -15,7 +15,11 @@ from src.techniques.mains_cancel import (
     cancel_mains,
     not_cancelled,
 )
-from src.techniques.scripts import supported_techniques, technique_params
+from src.techniques.scripts import (
+    generate,
+    supported_techniques,
+    technique_params,
+)
 
 
 def _hum_in_mean(samples: int, interval: float, hz: float) -> float:
@@ -113,12 +117,41 @@ def test_a_cv_gets_samples_and_a_scan_rate_near_the_asked_one() -> None:
     )
 
     assert settings.changed == {
-        "samples_per_point": 9, "scan_rate": 0.096703, "bw_hz": 400
+        "samples_per_point": 9, "scan_rate": 0.096703, "bw_hz": 400,
+        "range_mode": "fixed",
     }
     assert settings.message == (
         "Each point is the mean of 9 fast samples over 3 mains cycles. Scan "
-        "rate 0.096703 V/s instead of 0.1. Max Bandwidth 400 Hz instead of 10."
+        "rate 0.096703 V/s instead of 0.1. Max Bandwidth 400 Hz instead of "
+        "10. The current range is held at 100u: set it just above your "
+        "largest current."
     )
+
+
+@pytest.mark.parametrize("samples", [None, 9])
+def test_an_averaged_cv_stays_on_one_range(samples) -> None:
+    """A range switch put a false step in such a CV on the instrument."""
+    asked = {"e_step": 0.005, "scan_rate": 0.096703, "cr": "2u"}
+    if samples:
+        asked["samples_per_point"] = samples
+    for mode in ({}, {"range_mode": "auto"}, {"range_mode": "fixed"}):
+        settings = cancel_mains("cv", {**asked, **mode}, 60)
+
+        assert settings.state == CANCELS
+        assert settings.params["range_mode"] == "fixed"
+        assert ("range_mode" in settings.changed) is (
+            mode != {"range_mode": "fixed"}
+        )
+        assert "held at 2u" in settings.message
+        script = generate("cv", settings.params, [1])
+        assert "set_autoranging 2u 2u" in script
+
+
+@pytest.mark.parametrize("technique", ["ca", "ca_alt_mux", "swv"])
+def test_the_others_keep_their_ranging(technique: str) -> None:
+    params = {"frequency": 30.0} if technique == "swv" else {}
+
+    assert "range_mode" not in cancel_mains(technique, params, 60).changed
 
 
 @pytest.mark.parametrize("mains_hz", [60, 50])

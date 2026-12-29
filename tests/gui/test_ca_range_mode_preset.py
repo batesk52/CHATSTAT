@@ -142,6 +142,20 @@ def test_a_preset_of_a_technique_that_is_not_offered_changes_nothing(
 
 
 def test_a_technique_without_the_field_loads_as_before(window) -> None:
+    window._preset_mgr.add_preset(  # noqa: SLF001
+        "an_swv", Preset(name="An SWV", technique="swv", params={}, channels=[7])
+    )
+    window._on_preset_selected("an_swv")  # noqa: SLF001
+
+    assert window._tech_panel.selected_technique() == "swv"  # noqa: SLF001
+    assert "range_mode" not in window._tech_panel.get_params()  # noqa: SLF001
+
+
+def test_a_cv_preset_without_the_field_goes_back_to_auto(window) -> None:
+    panel = window._tech_panel  # noqa: SLF001
+    panel.set_technique("cv")
+    panel.set_params({"range_mode": "fixed"})
+
     window._on_preset_selected("default_cv")  # noqa: SLF001
 
-    assert "range_mode" not in window._tech_panel.get_params()  # noqa: SLF001
+    assert panel.get_params()["range_mode"] == "auto"

@@ -9,6 +9,8 @@ measures:
 - CA and CV: every stored point becomes the mean of fast samples over a
   whole number of mains cycles (``samples_per_point``). The engine averages
   while the samples arrive, so the live plot is already free of the hum.
+  Such a CV also stays on one current range (``range_mode`` "fixed"): a
+  range switch puts a false step in it.
 - The alternating CA: every visit to a channel takes as many of its 10 ms
   samples as fill whole cycles (``samples_per_visit``).
 - SWV: nothing is averaged. The net current is the difference of two
@@ -97,6 +99,16 @@ def _with_bandwidth(full: Mapping[str, Any], changed: dict[str, Any]) -> str:
     return f" Max Bandwidth {_FAST_BANDWIDTH_HZ} Hz instead of {bandwidth:g}."
 
 
+def _with_one_range(full: Mapping[str, Any], changed: dict[str, Any]) -> str:
+    """Hold the current range of an averaged CV; say so."""
+    if full.get("range_mode") != "fixed":
+        changed["range_mode"] = "fixed"
+    return (
+        f" The current range is held at {full['cr']}: set it just above your "
+        "largest current."
+    )
+
+
 def _refuse_own_samples(samples: int, mains_hz: int) -> None:
     raise ValueError(
         f"Samples per point is set to {samples}, and that many do not cover "
@@ -156,9 +168,10 @@ def _cancel_cv(
         samples = validate_samples_per_point("cv", fast)
         if not averages_out(fast, mains_hz):
             _refuse_own_samples(samples, mains_hz)
+        held = _with_one_range(full, changed)
         return changed, (
             f"Each point is the mean of the {samples} fast samples set "
-            f"below, over whole mains cycles.{bandwidth}"
+            f"below, over whole mains cycles.{bandwidth}{held}"
         )
     fit = cv_mains_samples(fast, mains_hz)
     changed[SAMPLES_PER_POINT_KEY] = fit.samples
@@ -167,9 +180,10 @@ def _cancel_cv(
     if fit.scan_rate != asked:
         changed["scan_rate"] = fit.scan_rate
         rate = f" Scan rate {fit.scan_rate:g} V/s instead of {asked:g}."
+    held = _with_one_range(full, changed)
     return changed, (
         f"Each point is the mean of {fit.samples} fast samples over "
-        f"{_cycles(fit.cycles)}.{rate}{bandwidth}"
+        f"{_cycles(fit.cycles)}.{rate}{bandwidth}{held}"
     )
 
 

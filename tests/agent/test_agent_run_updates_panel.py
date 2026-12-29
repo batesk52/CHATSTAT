@@ -287,6 +287,45 @@ def test_a_run_that_fails_before_it_starts_leaves_the_table(window) -> None:
     assert table.selected_pairs() == ([1], [15])
 
 
+@pytest.mark.parametrize("before, given, shown", [
+    (None, 60, 60), (None, 50, 50), (60, 0, None), (60, None, 60),
+    (None, None, None),
+])
+def test_the_mains_switch_shows_what_the_agent_gave(
+    window, before, given, shown
+) -> None:
+    from src.data.app_settings import get_mains_cancelling_hz
+
+    switch = window._tech_panel.mains_switch  # noqa: SLF001
+    switch.set_mains_hz(before)
+    config = build_technique_config("cv", _ON_5)
+    config.mains_hz = given
+    window._show_agent_run_settings(config)  # noqa: SLF001
+    assert switch.mains_hz() == before  # not before it starts
+
+    _start_agent_run(window, config)
+
+    assert switch.mains_hz() == shown
+    assert window._mains_hz == shown  # noqa: SLF001 - for the next agent run
+    assert get_mains_cancelling_hz() == before  # the person's saved choice
+
+
+def test_start_after_an_agent_run_repeats_its_settings(window) -> None:
+    from src.techniques.mains_cancel import cancel_mains
+
+    asked = {"e_step": 0.005, "scan_rate": 0.1, "cr": "2u"}
+    ran = cancel_mains("cv", asked, 60).params
+    config = build_technique_config("cv", {**ran, **_ON_5})
+    config.mains_hz = 60
+    _start_agent_run(window, config)
+    panel = window._tech_panel  # noqa: SLF001
+
+    assert panel.get_params()["range_mode"] == "fixed"
+    assert panel.get_params()["samples_per_point"] == 9
+    assert "mean of the 9 fast samples" in panel.mains_switch.note()
+    assert panel.mains_settings().params == config.params
+
+
 def test_a_range_the_panel_cannot_show_is_named(window) -> None:
     tech = window._tech_panel  # noqa: SLF001
     config = build_technique_config("eis", {"cr": "63u"})

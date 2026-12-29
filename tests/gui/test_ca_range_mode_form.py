@@ -1,4 +1,4 @@
-"""The CA parameter form offers the range mode, and only CA's does."""
+"""The CA and CV forms offer the range mode, and no other form does."""
 
 from __future__ import annotations
 
@@ -27,9 +27,12 @@ def _items(combo: QComboBox) -> list[str]:
     return [combo.itemText(i) for i in range(combo.count())]
 
 
-def test_ca_form_has_a_range_mode_combo_that_defaults_to_auto(qapp) -> None:
+@pytest.mark.parametrize("technique", ["ca", "cv"])
+def test_the_form_has_a_range_mode_combo_that_defaults_to_auto(
+    qapp, technique: str
+) -> None:
     form = ParameterForm()
-    form.set_config("ca", {})
+    form.set_config(technique, {})
 
     combo = form._widgets["range_mode"]  # noqa: SLF001
     assert isinstance(combo, QComboBox)
@@ -47,7 +50,7 @@ def test_ca_form_round_trips_fixed(qapp) -> None:
     assert params["cr"] == "2u"
 
 
-@pytest.mark.parametrize("technique", ["cv", "swv", "ca_alt_mux"])
+@pytest.mark.parametrize("technique", ["swv", "ca_alt_mux"])
 def test_other_forms_do_not_offer_it(qapp, technique: str) -> None:
     form = ParameterForm()
     form.set_config(technique, {})

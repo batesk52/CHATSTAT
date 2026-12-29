@@ -150,9 +150,11 @@ TECHNIQUE_TOOLTIPS: dict[tuple[str, str], str] = {
         "slow for the fast samples.</p>"
         "<p>The whole of every step is then measured, so more of the "
         "charging current is in the curve. Compare peak currents, charges "
-        "and capacitances only between CVs with the same samples per "
-        "point.</p>"
-        "<p>Not run on the instrument with a CV yet.</p></qt>"
+        "and capacitances only between CVs with the same samples per point "
+        "and current range.</p>"
+        "<p>Set Range selection to fixed: a change of range puts a false "
+        "step in such a curve. Mains noise cancelling does that by itself."
+        "</p></qt>"
     ),
 }
 
@@ -237,7 +239,8 @@ def _share_problem(value: Any, _refusal: str) -> str:
 def with_form_names(text: str) -> str:
     """Put the names the form shows in place of the parameters' names."""
     for name in (
-        SAMPLES_PER_POINT_KEY, "t_interval", "e_step", "scan_rate", "bw_hz"
+        SAMPLES_PER_POINT_KEY, "t_interval", "e_step", "scan_rate", "bw_hz",
+        "range_mode",
     ):
         text = text.replace(name, PARAM_LABELS[name][0])
     return text

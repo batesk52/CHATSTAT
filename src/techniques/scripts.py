@@ -173,8 +173,8 @@ CURRENT_RANGES: list[str] = [
 # falls. Default is "static" (first entry). See `_preamble_eis`.
 EIS_RANGE_MODES: list[str] = ["static", "auto"]
 
-# Current-range modes of chronoamperometry (GUI dropdown + agent tool enum),
-# the ``range_mode`` parameter. "auto" (first entry, the default) is what
+# Current-range modes of CA and CV (GUI dropdown + agent tool enum), the
+# ``range_mode`` parameter. "auto" (first entry, the default) is what
 # every low-speed technique has always done: start on `cr` and autorange
 # between 100 nA and `cr`. "fixed" holds the range that `cr` selects for the
 # whole measurement, so no range switch can put a step in the trace. See
@@ -182,9 +182,11 @@ EIS_RANGE_MODES: list[str] = ["static", "auto"]
 RANGE_MODES: list[str] = ["auto", "fixed"]
 
 #: Techniques that offer ``range_mode``. Only these accept "fixed"; the
-#: other low-speed techniques share the preamble but have not been run with
-#: a fixed range.
-RANGE_MODE_TECHNIQUES = ("ca",)
+#: other low-speed techniques share the preamble but have no need of it. A
+#: CV of averaged samples does: its small steps are measured whole, each
+#: range catches another share of the charging current, and a range switch
+#: put a false step of up to 0.3 uA in the curve (seen on the instrument).
+RANGE_MODE_TECHNIQUES = ("ca", "cv")
 
 
 def validate_range_mode(technique: str, params: Any) -> str:
@@ -771,6 +773,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "n_scans": 1,
         "cr": "100u",
         "bw_hz": 400,
+        "range_mode": "auto",
     },
     "ca": {
         "t_eq": 0.0,

@@ -62,7 +62,7 @@ def test_the_schema_offers_it_and_does_not_require_it(tool: str) -> None:
     assert schema["properties"]["mains_hz"]["enum"] == [0, 50, 60]
     assert "mains_hz" not in schema.get("required", [])
     assert "always tell the user" in text
-    assert "Not run on the instrument" in text
+    assert "The switch in the window then shows" in text
     json.dumps(schema)
 
 
@@ -73,6 +73,8 @@ def test_the_cv_description_says_what_a_caller_needs_to_know() -> None:
     assert "SLOW wave" in text and "mains_hz=60" in text
     assert "not that it is absent" in text
     assert "charging current" in mains["description"]
+    assert "range_mode 'fixed'" in mains["description"]
+    assert "held range has not run there yet" in mains["description"]
     assert "mains_hz" not in _definition("run_eis")["input_schema"]["properties"]
 
 
@@ -88,6 +90,7 @@ def test_a_cv_runs_with_the_settings_that_cancel_it() -> None:
     assert done["cancelled"] is True and done["set_by"] == "mains_hz"
     assert done["changed"] == {
         "bw_hz": {"asked": 10, "used": 400},
+        "range_mode": {"asked": "auto", "used": "fixed"},
         "samples_per_point": {"asked": None, "used": 9},
         "scan_rate": {"asked": 0.1, "used": 0.096703},
     }
@@ -224,3 +227,25 @@ def test_the_files_name_the_samples_only_when_set(tmp_path, samples) -> None:
     )
     assert ("samples_per_point=9" in csv) is (samples is not None)
     assert session.stat().st_size > 0
+
+
+@pytest.mark.parametrize(
+    ("extra", "told"), [({"mains_hz": 60}, 60), ({"mains_hz": 0}, 0), ({}, None)]
+)
+def test_the_window_is_told_what_the_request_gave(extra: dict, told) -> None:
+    """Left out, the switch decided, and it already shows that."""
+    _registry()  # the application and the bridge
+    connection = MockConnection()
+    connection.connect("MOCK1")
+    seen: list = []
+    registry = build_registry(
+        EngineAdapter(
+            MockMeasurementEngine(), connection, on_agent_run_started=seen.append
+        ),
+        mains_switch=lambda: 50,
+    )
+
+    result = _call(registry, "run_cv", {**_RUN, **extra})
+
+    assert result["ok"] is True, result
+    assert [config.mains_hz for config in seen] == [told]
