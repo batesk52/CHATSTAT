@@ -45,7 +45,7 @@ def test_every_technique_of_the_window_has_an_answer() -> None:
     # The default SWV frequency, 25 Hz, is not one that cancels 60 Hz.
     assert states == {
         "ca": CANCELS, "ca_alt_mux": CANCELS, "cv": CANCELS,
-        "swv": NOT_POSSIBLE, "eis": NOT_USED,
+        "dpv": CANCELS, "swv": NOT_POSSIBLE, "eis": NOT_USED,
     }
     assert set(CANCEL_TECHNIQUES) == set(states) - {"eis"}
 
@@ -58,6 +58,8 @@ def test_the_settings_can_be_run_and_the_rest_is_left_alone(
     asked = {**technique_params(technique)}
     if technique == "swv":
         asked["frequency"] = mains_hz / 2
+    if technique == "dpv":
+        asked["t_pulse"] = 2 / mains_hz
     before = dict(asked)
 
     settings = cancel_mains(technique, asked, mains_hz)

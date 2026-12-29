@@ -714,7 +714,7 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "e_step": 0.005,
         "e_pulse": 0.05,
         "t_pulse": 0.05,
-        "scan_rate": 0.05,
+        "scan_rate": 0.04,
         "cr": "100u",
         "bw_hz": 400,
     },
@@ -1125,14 +1125,49 @@ def _gen_lsv(params: dict[str, Any]) -> list[str]:
     return lines
 
 
+#: One potential step of the instrument, in volts (``mains`` holds how it was
+#: measured; it imports nothing from here, and this module nothing from it).
+_DAC_STEP_V = 0.53724e-3
+
+
+def _validate_dpv_pulse(params: dict[str, Any]) -> None:
+    """Refuse a DPV pulse that takes more than half of a potential step.
+
+    The EmStat Pico answers such a script with an error (MethodSCRIPT manual
+    v1.6 section 14.35: the scan rate must be lower than ``e_step / t_pulse
+    / 2``). The instrument rounds ``e_step`` to whole steps of 0.53724 mV,
+    so the time of a step is worked out from the smaller of the two.
+
+    Raises:
+        ValueError: If the pulse does not fit, with a scan rate that does.
+    """
+    e_step = abs(float(params.get("e_step", 0.005)))
+    t_pulse = float(params.get("t_pulse", 0.05))
+    scan_rate = float(params.get("scan_rate", 0.04))
+    if min(e_step, t_pulse, scan_rate) <= 0:
+        raise ValueError(
+            "E step, t pulse and Scan rate of a DPV must be larger than 0."
+        )
+    real_step = max(1, round(e_step / _DAC_STEP_V)) * _DAC_STEP_V
+    fastest = min(e_step, real_step) / t_pulse / 2
+    if scan_rate >= fastest:
+        raise ValueError(
+            f"The DPV pulse is too long for this scan: {t_pulse * 1e3:g} ms "
+            f"must be less than half of the time of one step "
+            f"({min(e_step, real_step) / scan_rate * 1e3:.0f} ms). Use a scan "
+            f"rate under {fastest:.4f} V/s, a shorter pulse or a larger step."
+        )
+
+
 def _gen_dpv(params: dict[str, Any]) -> list[str]:
     """Generate meas_loop_dpv script body."""
+    _validate_dpv_pulse(params)
     e_begin = _format_si(params.get("e_begin", -0.5))
     e_end = _format_si(params.get("e_end", 0.5))
     e_step = _format_si(params.get("e_step", 0.005))
     e_pulse = _format_si(params.get("e_pulse", 0.05))
     t_pulse = _format_si(params.get("t_pulse", 0.05))
-    scan_rate = _format_si(params.get("scan_rate", 0.05))
+    scan_rate = _format_si(params.get("scan_rate", 0.04))
     lines: list[str] = []
     lines.append(
         f"meas_loop_dpv p c {e_begin} {e_end} {e_step}"
@@ -1767,11 +1802,11 @@ def generate(
 # Techniques verified against hardware during validation session.
 # Other techniques remain in the registry but are hidden from the GUI
 # until they are validated.
-# DPV is deactivated: its PSTrace method-string keys (e_pulse/t_pulse)
-# can't be verified without a native PSTrace DPV reference, and it isn't
-# in use. The generator/defaults stay in the registry — re-add "dpv"
-# here to bring it back once a reference is available.
-_VERIFIED_TECHNIQUES = {"cv", "ca", "ca_alt_mux", "eis", "swv"}
+# DPV is offered for a bench trial. Its script follows the MethodSCRIPT
+# manual (section 14.35). Its PSTrace method-string keys (e_pulse/t_pulse)
+# were never compared with a file PSTrace wrote, so PSTrace may show other
+# pulse settings for a DPV file; the potentials and currents are not affected.
+_VERIFIED_TECHNIQUES = {"cv", "ca", "ca_alt_mux", "dpv", "eis", "swv"}
 
 
 def supported_techniques() -> list[str]:

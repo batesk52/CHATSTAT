@@ -17,6 +17,9 @@ measures:
   readings half a pulse period apart. When that time is a whole number of
   mains cycles, both readings hold the same hum and it cancels. That needs a
   frequency of mains / 2, / 4, / 6 and so on.
+- DPV: nothing is averaged. The current is a reading at the end of the pulse
+  minus one just before it, so the hum cancels when the pulse lasts whole
+  mains cycles.
 - EIS: runs as set. It measures one frequency at a time.
 
 A setting is moved by a few percent at most. When that is not enough the run
@@ -67,6 +70,10 @@ _LEAST_VISIT_SAMPLES = 5
 
 #: The most an SWV frequency is moved, as a part of it.
 _FREQUENCY_TOLERANCE = 0.05
+
+#: How far a DPV pulse may be from whole mains cycles, in cycles. At 0.01 the
+#: two readings leave at most 6% of the hum.
+_PULSE_TOLERANCE = 0.01
 
 
 @dataclass(frozen=True)
@@ -208,11 +215,33 @@ def _cancel_swv(
     )
 
 
+def _cancel_dpv(
+    full: Mapping[str, Any], mains_hz: int
+) -> tuple[dict[str, Any], str]:
+    pulse = positive_number(full, "t_pulse")
+    cycles = pulse * mains_hz
+    whole = round(cycles)
+    if whole < 1 or abs(cycles - whole) > _PULSE_TOLERANCE:
+        fits = sorted({max(1, math.floor(cycles)), max(1, math.ceil(cycles))})
+        near = " or ".join(f"{n / mains_hz * 1e3:.4g} ms" for n in fits)
+        raise ValueError(
+            f"With a pulse of {pulse * 1e3:g} ms the {mains_hz} Hz hum does "
+            f"not cancel between the two readings of a step. It does at "
+            f"{near}. The peak height changes with the pulse time, so it is "
+            "not changed for you."
+        )
+    return {}, (
+        f"The pulse lasts {_cycles(cycles)}, so the hum cancels between the "
+        "readings before and at the end of it."
+    )
+
+
 _CANCEL = {
     "ca": _cancel_ca,
     "cv": _cancel_cv,
     "ca_alt_mux": _cancel_ca_alt_mux,
     "swv": _cancel_swv,
+    "dpv": _cancel_dpv,
 }
 
 #: Techniques :func:`cancel_mains` does something for.

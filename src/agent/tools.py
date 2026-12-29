@@ -85,7 +85,7 @@ ToolHandler = Callable[[dict[str, Any]], Union[Any, Awaitable[Any]]]
 #: returns a hand-written list, and ``build_registry`` looks up
 #: ``defs[f"run_{technique}"]``, so a name without a matching tool def raises
 #: ``KeyError`` at registry-build time.
-MEASUREMENT_TECHNIQUES = ("cv", "ca", "swv", "eis")
+MEASUREMENT_TECHNIQUES = ("cv", "ca", "swv", "dpv", "eis")
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +271,14 @@ _MAINS_HOW = {
         "60 Hz mains, is refused, because the peak height changes with the "
         "frequency. On the instrument, with 60 Hz mains and plain buffer, "
         "30 and 10 Hz were free of the hum that 25 Hz showed."
+    ),
+    "dpv": (
+        "The hum cancels between the reading just before the pulse and the "
+        "one at its end when the pulse lasts whole mains cycles: t_pulse "
+        "0.05 (3 cycles) or 0.0333333 for 60 Hz mains, 0.04 or 0.06 for 50 "
+        "Hz. Any other t_pulse is refused, because the peak height changes "
+        "with it. This follows from the arithmetic and has not been "
+        "measured."
     ),
 }
 
@@ -646,6 +654,59 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
                 MAINS_ARG: _mains_prop("swv"),
+            }),
+        },
+        {
+            "name": "run_dpv",
+            "description": (
+                "Run a differential pulse voltammetry (DPV) measurement on "
+                "the EmStat Pico + MUX16. Call this when the user asks for "
+                "a DPV or a differential pulse scan on one or more channels "
+                "(1-16); for a peak without a technique named, use run_swv. "
+                "The potential steps from e_begin to e_end (volts) in "
+                "e_step increments at scan_rate; at the end of every step a "
+                "pulse of e_pulse (volts) is added for t_pulse (seconds). "
+                "The reported current is the one at the end of the pulse "
+                "minus the one just before it. The pulse must take less "
+                "than half of a step: scan_rate below e_step / t_pulse / 2, "
+                "or the run is refused before it starts. The result "
+                "carries the same 'quality' block as run_swv: if quality_ok "
+                "is false the peak is CLIPPED and must not be reported; "
+                "re-run at 'suggested_cr' until it is true, and stop when "
+                "'rerange_exhausted' is true. After a clean run, chain "
+                "export_session -> analyze_swv, which reads a DPV scan the "
+                "same way."
+                + _RUN_RULES
+            ),
+            "input_schema": _measurement_schema({
+                "e_begin": _num(
+                    "Start potential in volts (default -0.5). DPV sweeps in "
+                    "ONE direction."
+                ),
+                "e_end": _num(
+                    "End potential in volts (default 0.5). The pulse is "
+                    "added on top: the electrode reaches e_end + e_pulse."
+                ),
+                "e_step": _num("Potential step in volts (default 0.005)."),
+                "e_pulse": _num(
+                    "Height of the pulse in volts (default 0.05), without a "
+                    "sign: it goes in the direction of the scan. Compare it "
+                    "with twice the amplitude of an SWV."
+                ),
+                "t_pulse": _num(
+                    "Length of the pulse in seconds (default 0.05)."
+                ),
+                "scan_rate": _num(
+                    "Scan rate in V/s (default 0.04). With e_step it sets "
+                    "the time of a step."
+                ),
+                "t_eq": _num(
+                    "Hold at e_begin in seconds on each channel before its "
+                    "sweep, nothing recorded (default 0)."
+                ),
+                "cr": _cr_prop(),
+                "bw_hz": _bw_prop(),
+                MAINS_ARG: _mains_prop("dpv"),
             }),
         },
         # run_cp was retired from the tool surface on 2026-07-28.  The EmStat

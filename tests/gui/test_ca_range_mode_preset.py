@@ -121,8 +121,8 @@ def test_a_preset_of_a_technique_that_is_not_offered_changes_nothing(
 ) -> None:
     """The form that is showing belongs to another technique."""
     window._preset_mgr.add_preset(  # noqa: SLF001
-        "old_dpv",
-        Preset(name="Old DPV", technique="dpv", params={}, channels=[7]),
+        "old_npv",
+        Preset(name="Old NPV", technique="npv", params={}, channels=[7]),
     )
     panel = window._tech_panel  # noqa: SLF001
     panel.set_params(
@@ -131,13 +131,13 @@ def test_a_preset_of_a_technique_that_is_not_offered_changes_nothing(
     before = (panel.selected_technique(), panel.get_params())
     wiring = window._wiring_panel.selected_pairs()  # noqa: SLF001
 
-    window._on_preset_selected("old_dpv")  # noqa: SLF001
+    window._on_preset_selected("old_npv")  # noqa: SLF001
 
     assert (panel.selected_technique(), panel.get_params()) == before
     assert window._wiring_panel.selected_pairs() == wiring  # noqa: SLF001
     assert window.statusBar().currentMessage() == (
-        'Preset "Old DPV" was not applied: this version does not offer the '
-        "technique dpv."
+        'Preset "Old NPV" was not applied: this version does not offer the '
+        "technique npv."
     )
 
 

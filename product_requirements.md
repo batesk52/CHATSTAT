@@ -75,9 +75,9 @@ The technique layer holds MethodSCRIPT templates in four tiers. `_VERIFIED_TECHN
 - **ACV**, **FCV** and **FCA** are available only on the EmStat4 and Nexus; the FCA template raises a clear `ValueError` instead of emitting an invalid script
 
 *Tier 4 - switched off:*
-- **DPV** passed a bench check, but its PSTrace method keys (`e_pulse` / `t_pulse`) cannot be verified without a native PSTrace DPV file, and unverified keys make PSTrace silently fall back to its own defaults. It stays out of `_VERIFIED_TECHNIQUES`; `_gen_dpv` remains
+- **DPV** is back on trial. It passed a bench check, but its PSTrace method keys (`e_pulse` / `t_pulse`) are still not verified against a native PSTrace DPV file, so PSTrace may show its own default pulse settings for a DPV file
 - **GEIS** (galvanostatic impedance) is withdrawn: never in the GUI, never validated on hardware, and not an agent tool. `_gen_geis` and `EngineAdapter.run_geis` remain for programmatic callers
-- Neither is a code deletion, so both can return once a reference file (DPV) or a need (GEIS) exists
+- GEIS is not a code deletion, so it can return once a need exists
 
 ### Req 5: Live Plotting GUI
 **Description:** Real-time visualization during measurements
@@ -159,7 +159,7 @@ The technique layer holds MethodSCRIPT templates in four tiers. `_VERIFIED_TECHN
 **Description:** An in-app agent dock that drives measurements and analysis
 **Acceptance Criteria:**
 - The chat dock drives the SAME live plots by calling the existing `MeasurementEngine` through an `EngineAdapter`; there is no separate render path
-- 26 tools: `save_memory`, `list_memories`, `read_memory` (see Req 21); `request_cell_switch` (see Req 20); `run_cv`, `run_swv`, `run_ca`, `run_eis`; `list_ports`, `connect_device`, `disconnect_device`, `device_status`, `abort_measurement`; `export_session`; the vendored analysis tools `load_session`, `analyze_cv`, `analyze_ecsa`, `analyze_ca`, `analyze_eis`, `analyze_cic`, `analyze_cp`; the native `analyze_swv`; and `save_preset`, `save_sequence`, `load_preset`, `load_sequence`
+- 27 tools: `save_memory`, `list_memories`, `read_memory` (see Req 21); `request_cell_switch` (see Req 20); `run_cv`, `run_swv`, `run_dpv`, `run_ca`, `run_eis`; `list_ports`, `connect_device`, `disconnect_device`, `device_status`, `abort_measurement`; `export_session`; the vendored analysis tools `load_session`, `analyze_cv`, `analyze_ecsa`, `analyze_ca`, `analyze_eis`, `analyze_cic`, `analyze_cp`; the native `analyze_swv`; and `save_preset`, `save_sequence`, `load_preset`, `load_sequence`
 - No raw MethodSCRIPT or serial command is exposed to the model; the current-range value is checked against the instrument's token form where every run configuration is built
 - Every run result reports how many points the instrument flagged as overloaded. EIS and SWV results add a per-channel quality block (point and bad-point counts, a verdict such as "underranged") and a suggested current range one step up the ladder; when the largest range is still bad, the result says the fault is in the cell or the wiring. CV and CA results add a ripple index. CV results also report mains hum at the frequency the sampling folds it to, with its size in amperes and a verdict for 60 Hz and 50 Hz, and a channel with such hum must not be called clean. CA results add `range_status` (per channel: the range and status of every point as runs, the ranges used, each range switch with the current step across it, status counts), and `run_ca` takes `range_mode` and an optional `acquisition_frac`, which `save_preset` and `save_sequence` keep on a CA preset or step. CV results add per-channel current extremes, their potentials and a line fit; an overloaded CV, CA or SWV run suggests the next current range up to `1m`, one shared ceiling, or reports `rerange_exhausted` at or above it. `analyze_ecsa` also takes `paths`, one file per scan rate, and fits per channel. A connect or disconnect by the agent updates the Connection panel and status bar
 - `analyze_eis` withholds Rct and reports a lower bound when the -Z'' semicircle apex was not captured

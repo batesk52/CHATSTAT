@@ -6,6 +6,10 @@ Task tracking for this repository.
 
 ## In Progress
 
+- [WAITING | 2026-12-29] src/techniques/scripts.py, src/techniques/mains_cancel.py, src/agent/tools.py, src/agent/engine_adapter.py, docs, tests - **DPV on trial**: in the technique list and as `run_dpv` (branch feature/dpv, on top of feature/cv-mains-ripple)
+  - The old defaults (5 mV, 50 ms, 0.05 V/s) lie on the limit of the manual (section 14.35), which the instrument refuses; the default scan rate is now 0.04 V/s, and a pulse that does not fit is refused before the run.
+  - Run through the real engine with a simulated instrument, from the script to the peak in the saved file. Not yet run on the instrument in this version; the PSTrace names of the pulse settings are still not compared with a PSTrace file.
+
 - [WAITING | 2026-12-29] src/techniques/mains_cancel.py and mains.py (new), src/gui/mains_switch.py (new), src/agent/mains_ripple.py and mains_note.py (new), src/techniques/scripts.py, src/gui, src/agent/tools.py, docs, tests - **Mains noise cancelling**: one switch for all techniques, the measuring share for the CV, and a noise check that finds mains hum in a CV (branch feature/cv-mains-ripple, cut from main 2da56e3).
   - **Seen on the instrument.** CVs at 5 mV and 100 mV/s carried a slow wave of about 2 Hz, and the noise check called them clean. It is 60 Hz pickup: with a point every 48.352 ms it folds to 2.05 Hz. The point time follows from the step the instrument makes, 4.835 mV for 5 mV (whole steps of 0.53724 mV, read from saved CVs at five step sizes; the arrival times agree).
   - **The CV: one mains cycle in every step.** With hum cancelling on, a CV keeps its step, scan rate and ranging and gets `acquisition_frac`, so that the instrument measures over whole mains cycles in every step: 0.386 at 5 mV, 100 mV/s and 60 Hz (one cycle, 16.7 ms).

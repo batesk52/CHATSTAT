@@ -107,6 +107,10 @@ _EIS_TECHNIQUES = ("eis", "geis")
 # a per-channel under-range assessment on the mode-2 ladder.
 _SWV_TECHNIQUES = ("swv",)
 
+# Pulse sweeps: one net current per step, with the same check for a railed
+# peak on the mode-2 ladder.
+_PULSE_TECHNIQUES = (*_SWV_TECHNIQUES, "dpv")
+
 # Sweeps whose result carries per-channel current values (cv_currents).
 _VOLTAMMETRY_TECHNIQUES = ("cv", "lsv")
 
@@ -657,7 +661,8 @@ def swv_quality(
     rerange_exhausted = False
     if quality_ok:
         note = (
-            "SWV acquisition looks clean on all measured channels (no "
+            f"{str(result.technique).upper()} acquisition looks clean on "
+            "all measured channels (no "
             "railed or NaN samples). Export the session and call "
             "analyze_swv to read the peak."
         )
@@ -686,7 +691,7 @@ def swv_quality(
                 note = (
                     f"Channel(s) {flagged} railed at current range "
                     f"{used_cr!r}, which is not a valid mode-2 range "
-                    "(SWV runs low-speed mode 2, not the EIS mode-3 "
+                    "(SWV and DPV run low-speed mode 2, not the EIS mode-3 "
                     f"ladder). Re-run at a valid range such as "
                     f"{suggested_cr}."
                 )
@@ -1521,6 +1526,16 @@ class EngineAdapter:
         """
         return await self.run_technique("swv", params, **kwargs)
 
+    async def run_dpv(
+        self, params: Optional[dict[str, Any]] = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Run a differential pulse voltammetry measurement.
+
+        See ``run_technique``. The result carries the same quality block as
+        SWV: a railed peak is what matters in both.
+        """
+        return await self.run_technique("dpv", params, **kwargs)
+
     async def run_cp(
         self, params: Optional[dict[str, Any]] = None, **kwargs: Any
     ) -> dict[str, Any]:
@@ -1821,7 +1836,7 @@ class EngineAdapter:
         # the four declared output variables by role -- so the model reports
         # net current as net current and the deferred E-AB layer (Req 15b)
         # sees an explicit contract rather than a guess.
-        elif result.technique in _SWV_TECHNIQUES:
+        elif result.technique in _PULSE_TECHNIQUES:
             used_cr = str(result.params.get("cr", _SWV_FALLBACK_CR))
             q = swv_quality(result, list(config.channels), used_cr)
             summary["quality_ok"] = q["quality_ok"]
@@ -1830,7 +1845,8 @@ class EngineAdapter:
             summary["rerange_exhausted"] = q["rerange_exhausted"]
             if q["suggested_cr"] is not None:
                 summary["suggested_cr"] = q["suggested_cr"]
-            summary["swv_output_vars"] = swv_output_vars(result)
+            if result.technique in _SWV_TECHNIQUES:
+                summary["swv_output_vars"] = swv_output_vars(result)
         # Current-vs-time techniques (CV, CA, …): attach a per-channel ripple
         # block so the agent can scope settings against mains/bandwidth noise
         # (run a quick windowed CV, read ripple_ratio, lower bw_hz, re-run).
