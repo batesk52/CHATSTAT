@@ -112,7 +112,7 @@ def _seconds(literal: str) -> float:
 
 def test_the_key_and_where_it_is_offered() -> None:
     assert SAMPLES_PER_POINT_KEY == KEY
-    assert SAMPLES_PER_POINT_TECHNIQUES == ("ca", "cv")
+    assert SAMPLES_PER_POINT_TECHNIQUES == ("ca",)
     # Registered next to the acquisition fraction: CA has both.
     assert optional_params("ca") == (ACQUISITION_FRAC_KEY, KEY)
     assert optional_params("CA") == (ACQUISITION_FRAC_KEY, KEY)

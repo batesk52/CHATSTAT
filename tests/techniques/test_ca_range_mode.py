@@ -1,10 +1,9 @@
-"""The ``range_mode`` option of chronoamperometry and of the CV.
+"""The ``range_mode`` option of chronoamperometry.
 
 ``"auto"`` (the default) must send exactly the script CA has always sent.
 ``"fixed"`` holds the current range: equal minimum and maximum in
 ``set_autoranging`` disable autoranging (MethodSCRIPT manual v1.8, section
-14.13.5). A CV takes it too, for averaged samples; its own old script is
-pinned in ``test_cv_samples_per_point.py``. No other technique may change.
+14.13.5). No other technique may change.
 """
 
 from __future__ import annotations
@@ -57,9 +56,8 @@ def _ca(**extra) -> list[str]:
 
 def test_modes_and_default() -> None:
     assert RANGE_MODES == ["auto", "fixed"]
-    assert RANGE_MODE_TECHNIQUES == ("ca", "cv")
-    for technique in RANGE_MODE_TECHNIQUES:
-        assert technique_params(technique)["range_mode"] == "auto"
+    assert RANGE_MODE_TECHNIQUES == ("ca",)
+    assert technique_params("ca")["range_mode"] == "auto"
 
 
 def test_default_script_is_unchanged() -> None:
@@ -120,25 +118,7 @@ def test_fixed_is_refused_for_every_other_technique(technique: str) -> None:
         TechniqueConfig(technique, {"range_mode": "fixed"}, [1])
 
 
-@pytest.mark.parametrize(
-    "channels, re_ce", [([5], [5]), ([1, 2, 3], [15, 15, 15]), ([2, 7], [2, 7])]
-)
-def test_fixed_changes_one_line_of_a_cv(channels, re_ce) -> None:
-    def script(**extra) -> list[str]:
-        params = {"cr": "2u", "samples_per_point": 9, "scan_rate": 0.0967,
-                  "e_step": 0.005, **extra}
-        return generate("cv", params, channels, re_ce_channels=re_ce)
-
-    auto, fixed = script(), script(range_mode="fixed")
-
-    assert auto == script(range_mode="auto")
-    assert [pair for pair in zip(auto, fixed) if pair[0] != pair[1]] == [
-        ("set_autoranging 100n 2u", "set_autoranging 2u 2u")
-    ]
-    assert len(auto) == len(fixed)
-
-
-@pytest.mark.parametrize("technique", ["swv", "ca_alt_mux", "lsv"])
+@pytest.mark.parametrize("technique", ["cv", "swv", "ca_alt_mux", "lsv"])
 def test_other_low_speed_techniques_still_autorange(technique: str) -> None:
     script = generate(technique, {"cr": "2u"}, [1])
 

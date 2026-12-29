@@ -159,7 +159,7 @@ def test_ca_form_has_one_empty_field_for_it(qapp, make) -> None:
 
 
 @pytest.mark.parametrize(
-    "technique", sorted(set(_TECHNIQUE_REGISTRY) - {"ca", "cv"})
+    "technique", sorted(set(_TECHNIQUE_REGISTRY) - {"ca"})
 )
 def test_no_other_form_has_the_field(qapp, technique: str) -> None:
     form = ParameterForm()
@@ -170,7 +170,7 @@ def test_no_other_form_has_the_field(qapp, technique: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "technique", [t for t in supported_techniques() if t not in ("ca", "cv")]
+    "technique", [t for t in supported_techniques() if t != "ca"]
 )
 def test_no_other_technique_of_the_panel_has_the_field(
     qapp, technique: str
@@ -199,9 +199,7 @@ def test_every_optional_parameter_is_described_for_the_forms() -> None:
 
     assert names == set(OPTIONAL_FIELDS) == {SHARE, KEY}
     assert OPTIONAL_FIELDS[KEY].integer is True
-    assert OPTIONAL_FIELDS[KEY].reads == (
-        "t_interval", "e_step", "scan_rate", "bw_hz"
-    )
+    assert OPTIONAL_FIELDS[KEY].reads == ("t_interval",)
     assert OPTIONAL_FIELDS[SHARE].integer is False
     assert OPTIONAL_FIELDS[SHARE].reads == ()
     for name in names:
@@ -505,9 +503,9 @@ def test_the_border_of_the_share_does_not_follow_the_t_interval(qapp) -> None:
 
 def test_the_key_on_another_technique_is_left_to_the_run_check() -> None:
     """The form's check speaks only for a form that has the field."""
-    assert optional_param_problem("swv", {KEY: 50}) is None
+    assert optional_param_problem("cv", {KEY: 50}) is None
     with pytest.raises(ValueError, match="offered for"):
-        TechniqueConfig(technique="swv", params={KEY: 50}, channels=[1])
+        TechniqueConfig(technique="cv", params={KEY: 50}, channels=[1])
 
 
 def test_the_check_reads_the_default_t_interval_when_none_is_given() -> None:

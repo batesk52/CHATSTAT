@@ -111,47 +111,38 @@ def test_a_t_interval_without_whole_cycles_names_ones_that_do(
             assert again.state == CANCELS
 
 
-def test_a_cv_gets_samples_and_a_scan_rate_near_the_asked_one() -> None:
-    settings = cancel_mains(
-        "cv", {"e_step": 0.005, "scan_rate": 0.1, "bw_hz": 10}, 60
-    )
+@pytest.mark.parametrize(
+    ("asked", "mains_hz", "share", "words"),
+    [
+        ({"e_step": 0.005}, 60, 0.386, "1 mains cycle (16.7 ms)"),
+        ({"e_step": 0.005}, 50, 0.4632, "1 mains cycle (20.0 ms)"),
+        ({}, 60, 0.3657, "2 mains cycles (33.3 ms)"),
+    ],
+)
+def test_a_cv_changes_nothing_but_the_measuring_share(
+    asked: dict, mains_hz: int, share: float, words: str
+) -> None:
+    full = {**technique_params("cv"), "bw_hz": 10, "cr": "2u", **asked}
+    settings = cancel_mains("cv", full, mains_hz)
 
-    assert settings.changed == {
-        "samples_per_point": 9, "scan_rate": 0.096703, "bw_hz": 400,
-        "range_mode": "fixed",
-    }
+    assert settings.changed == {"acquisition_frac": share}
     assert settings.message == (
-        "Each point is the mean of 9 fast samples over 3 mains cycles. Scan "
-        "rate 0.096703 V/s instead of 0.1. Max Bandwidth 400 Hz instead of "
-        "10. The current range is held at 100u: set it just above your "
-        "largest current."
+        f"Each point is measured over {words} of its potential step. "
+        f"Measuring share {share:g} instead of 0.25; step and scan rate stay."
     )
+    plain, script = generate("cv", full, [1]), generate("cv", settings.params, [1])
+    assert [line for line in script if "acquisition_frac" not in line] == plain
+    assert len(script) == len(plain) + 1
 
 
-@pytest.mark.parametrize("samples", [None, 9])
-def test_an_averaged_cv_stays_on_one_range(samples) -> None:
-    """A range switch put a false step in such a CV on the instrument."""
-    asked = {"e_step": 0.005, "scan_rate": 0.096703, "cr": "2u"}
-    if samples:
-        asked["samples_per_point"] = samples
-    for mode in ({}, {"range_mode": "auto"}, {"range_mode": "fixed"}):
-        settings = cancel_mains("cv", {**asked, **mode}, 60)
+def test_a_cv_too_fast_for_one_cycle_names_what_would_do() -> None:
+    asked = {"e_step": 0.002, "scan_rate": 0.1}
+    settings = cancel_mains("cv", asked, 60)
 
-        assert settings.state == CANCELS
-        assert settings.params["range_mode"] == "fixed"
-        assert ("range_mode" in settings.changed) is (
-            mode != {"range_mode": "fixed"}
-        )
-        assert "held at 2u" in settings.message
-        script = generate("cv", settings.params, [1])
-        assert "set_autoranging 2u 2u" in script
-
-
-@pytest.mark.parametrize("technique", ["ca", "ca_alt_mux", "swv"])
-def test_the_others_keep_their_ranging(technique: str) -> None:
-    params = {"frequency": 30.0} if technique == "swv" else {}
-
-    assert "range_mode" not in cancel_mains(technique, params, 60).changed
+    assert settings.state == NOT_POSSIBLE and settings.params == asked
+    assert "a point takes 21.5 ms and must take at least 23.3 ms" in (
+        settings.message
+    )
 
 
 @pytest.mark.parametrize("mains_hz", [60, 50])
@@ -198,17 +189,20 @@ def test_an_swv_frequency_far_off_is_never_changed() -> None:
     assert "It does at 15 Hz or 30 Hz." in settings.message
 
 
-@pytest.mark.parametrize("technique", ["ca", "cv"])
-def test_a_number_of_samples_the_person_set_is_never_replaced(
-    technique: str,
+@pytest.mark.parametrize(
+    ("technique", "wrong"),
+    [("ca", {"samples_per_point": 2}), ("cv", {"acquisition_frac": 0.2})],
+)
+def test_a_number_the_person_set_is_never_replaced(
+    technique: str, wrong: dict
 ) -> None:
     good = cancel_mains(technique, {}, 60).params
     kept = cancel_mains(technique, good, 60)
     assert kept.state == CANCELS and kept.changed == {}
 
-    settings = cancel_mains(technique, {"samples_per_point": 2}, 60)
+    settings = cancel_mains(technique, wrong, 60)
     assert settings.state == NOT_POSSIBLE
-    assert settings.params == {"samples_per_point": 2}
+    assert settings.params == wrong
     assert "Empty that field" in settings.message
 
 

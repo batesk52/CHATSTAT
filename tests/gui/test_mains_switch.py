@@ -28,6 +28,7 @@ from tests.gui.test_ca_samples_per_point_window import (  # noqa: E402, F401
 )
 
 KEY = "samples_per_point"
+SHARE = "acquisition_frac"
 
 
 def _switch(win):
@@ -82,8 +83,13 @@ def test_the_note_follows_the_form(qapp) -> None:  # noqa: F811
     panel.set_params({"t_interval": 0.05})
     assert "mean of 25 fast samples" in switch.note()
     panel.set_technique("cv")
-    panel.set_params({"e_step": 0.005, "scan_rate": 0.2})
-    assert "Use an E step of 0.0032 V or 0.0059 V" in switch.note()
+    panel.set_params({"e_step": 0.005, "scan_rate": 0.1})
+    assert "measured over 1 mains cycle (16.7 ms)" in switch.note()
+    panel.set_params({SHARE: 0.386})
+    assert "with the measuring share of 0.386 set below" in switch.note()
+    panel.set_params({SHARE: None, "e_step": 0.002})
+    assert switch.note().startswith("Not cancelled for this run.")
+    assert "E step 0.0027 V or more at 0.1 V/s" in switch.note()
     panel.set_technique("eis")
     assert "runs as set" in switch.note()
     switch.set_mains_hz(None)
@@ -97,11 +103,11 @@ def test_start_runs_a_cv_without_hum_and_leaves_the_form(window) -> None:  # noq
     window._on_start_measurement()  # noqa: SLF001
 
     (config,) = window._started  # noqa: SLF001
-    assert config.params[KEY] == 9
-    assert config.params["scan_rate"] == 0.096703
-    assert "meas_loop_cv p c 0m 500m 0m 537u 96703u" in _script(config)
-    assert _widget(window, "scan_rate").value() == 0.1
-    assert _widget(window, KEY).value() is None
+    assert config.params[SHARE] == 0.386
+    script = _script(config)
+    assert "set_acquisition_frac 386m" in script
+    assert "meas_loop_cv p c 0m 500m 0m 5m 100m" in script
+    assert _widget(window, SHARE).value() is None
 
 
 def test_start_runs_a_ca_without_hum(window) -> None:  # noqa: F811
@@ -164,7 +170,7 @@ def test_a_preset_saved_with_it_on_holds_what_the_form_shows(
     window._on_save_preset()  # noqa: SLF001
 
     params = window._preset_mgr.get_preset("plain").params  # noqa: SLF001
-    assert KEY not in params and params["scan_rate"] == 0.1
+    assert SHARE not in params
 
 
 def test_the_choice_is_kept_for_the_next_start(window) -> None:  # noqa: F811

@@ -320,9 +320,8 @@ def test_start_after_an_agent_run_repeats_its_settings(window) -> None:
     _start_agent_run(window, config)
     panel = window._tech_panel  # noqa: SLF001
 
-    assert panel.get_params()["range_mode"] == "fixed"
-    assert panel.get_params()["samples_per_point"] == 9
-    assert "mean of the 9 fast samples" in panel.mains_switch.note()
+    assert panel.get_params()["acquisition_frac"] == 0.386
+    assert "measuring share of 0.386 set below" in panel.mains_switch.note()
     assert panel.mains_settings().params == config.params
 
 

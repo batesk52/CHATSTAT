@@ -206,17 +206,13 @@ def test_no_metadata_says_so() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_ca_and_cv_tools_offer_range_mode_and_no_other_does() -> None:
+def test_run_ca_schema_offers_range_mode_and_no_other_tool_does() -> None:
     defs = {d["name"]: d for d in build_tool_defs()}
 
-    for name in ("run_ca", "run_cv"):
-        prop = defs[name]["input_schema"]["properties"]["range_mode"]
-        assert prop["enum"] == ["auto", "fixed"]
-        assert ("samples_per_point" in prop["description"]) is (
-            name == "run_cv"
-        )
+    prop = defs["run_ca"]["input_schema"]["properties"]["range_mode"]
+    assert prop["enum"] == ["auto", "fixed"]
     assert "range_status" in defs["run_ca"]["description"]
-    for name in ("run_swv", "run_eis"):
+    for name in ("run_cv", "run_swv", "run_eis"):
         assert "range_mode" not in defs[name]["input_schema"]["properties"]
 
 
@@ -227,7 +223,7 @@ def test_config_from_agent_arguments() -> None:
     with pytest.raises(ValueError, match="range_mode"):
         build_technique_config("ca", {"range_mode": "static"})
     with pytest.raises(ValueError, match="Unknown parameter"):
-        build_technique_config("swv", {"range_mode": "fixed"})
+        build_technique_config("cv", {"range_mode": "fixed"})
 
 
 _APP = None

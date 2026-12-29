@@ -14,8 +14,8 @@ step blocks: seed it with :meth:`set_config`, read back via
 
 A form has one row for each default parameter of the technique
 (``scripts.technique_params``) and one for each optional parameter
-(``scripts.optional_params``: the CA measuring share and the samples per
-point of CA and CV). An optional row is a field that may be left empty.
+(``scripts.optional_params``: the measuring share of CA and CV and the CA
+samples per point). An optional row is a field that may be left empty.
 Empty, its key is absent from the parameters that are read back, so the
 script is unchanged. ``OPTIONAL_FIELDS`` says how each optional parameter is
 shown and checked; a new one needs an entry there and nothing else in the
@@ -113,8 +113,8 @@ PARAM_TOOLTIPS: dict[str, str] = {
         "gives two whole mains cycles and 0.1866 gives one.</p>"
         "<p>A large share can make the instrument miss its sample "
         "times.</p>"
-        "<p>Not measured: a cell with liquid, other intervals, 50 Hz "
-        "mains.</p></qt>"
+        "<p>Not measured: 50 Hz mains, and intervals other than 0.1 s and "
+        "0.048 s.</p></qt>"
     ),
     SAMPLES_PER_POINT_KEY: (
         "<qt><p>A whole number from 2 up: the instrument takes this many "
@@ -139,22 +139,19 @@ PARAM_TOOLTIPS: dict[str, str] = {
 
 # Help text of a parameter that means something else for one technique.
 TECHNIQUE_TOOLTIPS: dict[tuple[str, str], str] = {
-    ("cv", SAMPLES_PER_POINT_KEY): (
-        "<qt><p>A whole number from 2 up: the instrument makes potential "
-        "steps this many times smaller than E step, and the mean of that "
-        "many samples is stored as one point. E step stays the spacing of "
-        "the stored points. Empty stores every sample, as before.</p>"
+    ("cv", ACQUISITION_FRAC_KEY): (
+        "<qt><p>The share of each potential step in which the instrument "
+        "measures: a number greater than 0 and less than 1.</p>"
+        "<p>Empty sends nothing, and the instrument uses its default, "
+        "0.25.</p>"
         "<p>To keep mains hum out, leave this empty and use Mains noise "
-        "cancelling above: it works the number out for you.</p>"
-        "<p>Use a Max Bandwidth of 400 Hz: at 10 Hz the instrument is too "
-        "slow for the fast samples.</p>"
-        "<p>The whole of every step is then measured, so more of the "
-        "charging current is in the curve. Compare peak currents, charges "
-        "and capacitances only between CVs with the same samples per point "
-        "and current range.</p>"
-        "<p>Set Range selection to fixed: a change of range puts a false "
-        "step in such a curve. Mains noise cancelling does that by itself."
-        "</p></qt>"
+        "cancelling above: it works the share out for the E step and scan "
+        "rate set here, so that every step is measured over whole mains "
+        "cycles.</p>"
+        "<p>With a larger share every point is measured from earlier in its "
+        "step, so more of the charging current can be in it. Compare peak "
+        "currents, charges and capacitances only between CVs with the same "
+        "share.</p></qt>"
     ),
 }
 
@@ -239,8 +236,8 @@ def _share_problem(value: Any, _refusal: str) -> str:
 def with_form_names(text: str) -> str:
     """Put the names the form shows in place of the parameters' names."""
     for name in (
-        SAMPLES_PER_POINT_KEY, "t_interval", "e_step", "scan_rate", "bw_hz",
-        "range_mode",
+        SAMPLES_PER_POINT_KEY, ACQUISITION_FRAC_KEY, "t_interval", "e_step",
+        "scan_rate", "bw_hz",
     ):
         text = text.replace(name, PARAM_LABELS[name][0])
     return text
@@ -290,8 +287,7 @@ OPTIONAL_FIELDS: dict[str, OptionalField] = {
         validate=validate_samples_per_point,
         problem=_samples_problem,
         integer=True,
-        # The first for CA, the others for CV.
-        reads=("t_interval", "e_step", "scan_rate", "bw_hz"),
+        reads=("t_interval",),
     ),
 }
 

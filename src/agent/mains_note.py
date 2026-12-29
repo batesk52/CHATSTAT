@@ -9,30 +9,37 @@ from typing import Any, Mapping, Optional
 
 from src.techniques.mains import (
     MAINS_FREQUENCIES,
-    cv_mains_samples,
-    describe_cv_samples,
+    covers_whole_cycles,
+    cv_mains_share,
+    cv_point_interval,
+    mains_cycles,
 )
-from src.techniques.scripts import SAMPLES_PER_POINT_KEY
+from src.techniques.scripts import ACQUISITION_FRAC_KEY
 
 
 def _remedy(params: Mapping[str, Any], mains_hz: int) -> str:
     """What to do about hum of *mains_hz* in a run with these parameters."""
     try:
-        fit = cv_mains_samples(params, mains_hz)
+        fit = cv_mains_share(params, mains_hz)
     except ValueError as exc:
         return str(exc)
     whole = (
-        f"mains_hz={mains_hz} (every point is then the mean of "
-        f"{fit.samples} fast samples over {fit.cycles} whole mains cycle(s), "
-        f"at scan_rate {fit.scan_rate:g})"
+        f"mains_hz={mains_hz} (it sets acquisition_frac {fit.share:g}, "
+        f"{fit.cycles} whole mains cycle(s) per point)"
     )
-    used = params.get(SAMPLES_PER_POINT_KEY)
+    used = params.get(ACQUISITION_FRAC_KEY)
     if used is None:
         return f"To average it out, repeat the run with {whole}."
-    cycles = describe_cv_samples(params)["mains_cycles"][str(mains_hz)]
+    cycles = mains_cycles(used, cv_point_interval(params), mains_hz)
+    if not covers_whole_cycles(cycles):
+        return (
+            f"The run's acquisition_frac {used:g} covers {cycles:.2f} mains "
+            f"cycles, not a whole number: repeat it with {whole}."
+        )
     return (
-        f"The run's {used} samples per point cover {cycles:.2f} mains "
-        f"cycles, not a whole number: repeat it with {whole}."
+        f"The run already averaged over {cycles:.2f} mains cycles "
+        f"(acquisition_frac {used:g}), which should remove it; report what "
+        "is left."
     )
 
 
@@ -87,13 +94,6 @@ def mains_note(ripple: Mapping[str, Any], params: Mapping[str, Any]) -> str:
                 "possible. A lower bw_hz makes it smaller but does not "
                 "remove it."
             )
-        averaged = _channels_with(per_channel, hz, "averaged_out")
-        if averaged:
-            parts.append(
-                f"{hz} Hz mains pickup is averaged out in channel(s) "
-                f"{averaged}: every point is the mean of samples over whole "
-                "mains cycles."
-            )
         if _channels_with(per_channel, hz, "hidden"):
             hidden.append(f"{hz} Hz (at {shows:g} Hz)")
     if hidden:
@@ -128,7 +128,7 @@ def mains_note(ripple: Mapping[str, Any], params: Mapping[str, Any]) -> str:
         looked = " and ".join(
             f"{hz} Hz (at {folding[str(hz)]:g} Hz)"
             for hz in MAINS_FREQUENCIES
-            if _channels_with(per_channel, hz, "not_found")
+            if not _channels_with(per_channel, hz, "hidden")
         )
         if looked:
             parts.append(

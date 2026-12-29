@@ -68,8 +68,9 @@ from src.agent.request_limits import (
 )
 from src.data.exporters import PsSessionExporter
 from src.data.models import TechniqueConfig
-from src.techniques.mains import describe_cv_samples
+from src.techniques.mains import describe_cv_share
 from src.techniques.scripts import (
+    ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
     at_top_of_suggested_ranges,
     next_larger_current_range,
@@ -971,7 +972,7 @@ def build_technique_config(
     Starts from ``technique_params(technique)`` and overlays the user
     args.  Unknown parameter keys are rejected with a message listing
     the allowed keys (the defaults plus ``optional_params(technique)``:
-    ``acquisition_frac`` for CA, ``samples_per_point`` for CA and CV).  Wiring
+    ``acquisition_frac`` for CA and CV, ``samples_per_point`` for CA).  Wiring
     validation (electrode mode, RE/CE list, channel ranges) is delegated to
     ``TechniqueConfig.__post_init__``, which also checks the optional
     parameters; its ``ValueError`` is re-raised with a clean message.
@@ -1835,12 +1836,13 @@ class EngineAdapter:
             summary["noise_note"] = nz["note"]
             if nz["mains_folding"] is not None:
                 summary["mains_folding"] = nz["mains_folding"]
-        # CV with samples per point: what they come to at this step and scan
+        # CV with a measuring share: what it comes to at this step and scan
         # rate, so the agent can report the averaging that was used.
-        if result.technique == "cv":
-            averaging = describe_cv_samples(result.params)
-            if averaging is not None:
-                summary["averaging"] = averaging
+        share = result.params.get(ACQUISITION_FRAC_KEY)
+        if result.technique == "cv" and share is not None:
+            summary["measuring_share"] = describe_cv_share(
+                result.params, share
+            )
         # CV / LSV: the current values themselves (extremes, a line fit),
         # so the agent can read how much current the sweep drew.
         if result.technique in _VOLTAMMETRY_TECHNIQUES:
@@ -1890,7 +1892,6 @@ class EngineAdapter:
             rs = ca_range_status(result, list(config.channels))
             summary["range_status"] = rs["per_channel"]
             summary["range_status_note"] = rs["note"]
-        if result.technique in ("ca", "cv"):
             # samples_per_point: samples measured but not stored.
             left_out = getattr(result, "samples_left_out", None)
             if left_out:

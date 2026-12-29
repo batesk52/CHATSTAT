@@ -1,8 +1,8 @@
 """A number field that may be left empty.
 
 The other number fields of the parameter form are spin boxes, and a spin
-box always holds a number. A parameter with no default (the CA measuring
-share, ``acquisition_frac``, and the samples per point of CA and CV,
+box always holds a number. A parameter with no default (the measuring share
+of CA and CV, ``acquisition_frac``, and the CA samples per point,
 ``samples_per_point``) needs a third state: "not set", which leaves the
 key out of the run's parameters so the script does not change. This field
 shows that state as an empty box.
@@ -143,9 +143,8 @@ class OptionalNumberEdit(QLineEdit):
         """Check the value again and set the border.
 
         For a rule that also reads another field of the form (the samples
-        per point depend on the t interval of a CA and on the step, scan
-        rate and bandwidth of a CV): the form calls this when that other
-        field changes.
+        per point depend on the t interval): the form calls this when that
+        other field changes.
         """
         self._mark()
 

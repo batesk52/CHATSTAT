@@ -25,11 +25,6 @@ from fractions import Fraction
 from typing import Any
 
 from src.comms.mux import MuxController
-from src.techniques.cv_sampling import (
-    MIN_SAMPLE_INTERVAL_US as _MIN_SAMPLE_INTERVAL_US,
-    CvSamplePlan,
-    plan_cv_samples,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +168,8 @@ CURRENT_RANGES: list[str] = [
 # falls. Default is "static" (first entry). See `_preamble_eis`.
 EIS_RANGE_MODES: list[str] = ["static", "auto"]
 
-# Current-range modes of CA and CV (GUI dropdown + agent tool enum), the
-# ``range_mode`` parameter. "auto" (first entry, the default) is what
+# Current-range modes of chronoamperometry (GUI dropdown + agent tool enum),
+# the ``range_mode`` parameter. "auto" (first entry, the default) is what
 # every low-speed technique has always done: start on `cr` and autorange
 # between 100 nA and `cr`. "fixed" holds the range that `cr` selects for the
 # whole measurement, so no range switch can put a step in the trace. See
@@ -182,11 +177,9 @@ EIS_RANGE_MODES: list[str] = ["static", "auto"]
 RANGE_MODES: list[str] = ["auto", "fixed"]
 
 #: Techniques that offer ``range_mode``. Only these accept "fixed"; the
-#: other low-speed techniques share the preamble but have no need of it. A
-#: CV of averaged samples does: its small steps are measured whole, each
-#: range catches another share of the charging current, and a range switch
-#: put a false step of up to 0.3 uA in the curve (seen on the instrument).
-RANGE_MODE_TECHNIQUES = ("ca", "cv")
+#: other low-speed techniques share the preamble but have not been run with
+#: a fixed range.
+RANGE_MODE_TECHNIQUES = ("ca",)
 
 
 def validate_range_mode(technique: str, params: Any) -> str:
@@ -224,19 +217,24 @@ def validate_range_mode(technique: str, params: Any) -> str:
     return mode
 
 
-#: The optional CA parameter that sets the acquisition fraction: the share
-#: of each ``meas_loop_ca`` interval in which the converter measures
-#: (``set_acquisition_frac``, MethodSCRIPT manual v1.10 section 14.16.1;
-#: EmStat Pico, MethodSCRIPT 1.3 and later). The key is not in
+#: The optional parameter of CA and CV that sets the acquisition fraction:
+#: the share of each iteration of the measurement loop in which the
+#: converter measures (``set_acquisition_frac``, MethodSCRIPT manual v1.10
+#: section 14.16.1; EmStat Pico, MethodSCRIPT 1.3 and later). The manual
+#: gives it for measurement loops in general and takes the iteration time
+#: from the arguments of the loop: ``t_interval`` for CA, the step over the
+#: scan rate for CV (``src/techniques/mains.py``). The key is not in
 #: ``_DEFAULTS``: left out, no line is written and the instrument keeps the
-#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one CA has
-#: always sent.
+#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one the
+#: technique has always sent.
 ACQUISITION_FRAC_KEY = "acquisition_frac"
 
 #: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
-#: shared by every low-speed technique, but only CA has a reason to change
-#: the fraction so far, and only CA has been run with it.
-ACQUISITION_FRAC_TECHNIQUES = ("ca",)
+#: shared by every low-speed technique, but only these two have a reason to
+#: change the fraction so far. CA has been run with it on the instrument,
+#: also as fast as a CV takes its points; a CV itself not yet
+#: (``docs/mains_check.md``).
+ACQUISITION_FRAC_TECHNIQUES = ("ca", "cv")
 
 #: Decimal places kept when the fraction is written. The literal is an
 #: integer and an SI prefix (``250m`` in the manual's example). The manual
@@ -246,25 +244,27 @@ ACQUISITION_FRAC_TECHNIQUES = ("ca",)
 #: interval.
 _ACQUISITION_FRAC_DECIMALS = 6
 
-#: The optional parameter of CA and CV that averages fast samples into
-#: stored points. In CA with ``samples_per_point`` = N the instrument is
-#: given the interval
+#: The optional CA parameter that averages fast samples into stored points.
+#: With ``samples_per_point`` = N the instrument is given the interval
 #: ``t_interval / N`` (the only change to the script) and the engine stores
 #: the mean of every N samples as one point, so ``t_interval`` stays the
 #: spacing of the stored points and ``t_run`` the length of the run. With
 #: ``t_interval`` 0.1 and N 50 a stored point is the mean of 100 ms: six
 #: mains cycles at 60 Hz and five at 50 Hz, so mains pickup averages out
-#: whatever the instrument's own measuring time is. In a CV the potential
-#: step is the one value that changes: the instrument is given ``e_step``
-#: / N, in the whole steps it can make (``src/techniques/cv_sampling.py``),
-#: and ``e_step`` stays the spacing of the stored points. The key is not in
-#: ``_DEFAULTS``: left out, the script is the one the technique has always
-#: sent and nothing is averaged.
+#: whatever the instrument's own measuring time is. The key is not in
+#: ``_DEFAULTS``: left out, the script is the one CA has always sent and
+#: nothing is averaged.
 SAMPLES_PER_POINT_KEY = "samples_per_point"
 
 #: Techniques that accept :data:`SAMPLES_PER_POINT_KEY`. ``ca_alt_mux`` is
 #: not one of them: it has its own ``samples_per_visit``.
-SAMPLES_PER_POINT_TECHNIQUES = ("ca", "cv")
+SAMPLES_PER_POINT_TECHNIQUES = ("ca",)
+
+#: The shortest interval the instrument is given when samples are averaged,
+#: in microseconds (0.002 s). Measured on an EmStat Pico: 500 samples a
+#: second arrive on time; at 1000 a second nearly every sample carries the
+#: status "timing not met".
+MIN_SAMPLE_INTERVAL_US = 2000
 
 #: The optional parameters, in the order the forms show them, each with
 #: the techniques that accept it.
@@ -399,12 +399,11 @@ def _nearest_divisors(total: int, count: int, most: int) -> list[int]:
     return [n for n in (below, above) if n is not None]
 
 
-def _sample_count(technique: str, params: Any) -> int | None:
-    """Return ``samples_per_point`` as an integer, None when it is not set.
+def _sample_plan(technique: str, params: Any) -> tuple[int, int] | None:
+    """Check ``samples_per_point``; return ``(N, sample interval in us)``.
 
-    Raises:
-        ValueError: If it is not a whole number of 2 or more, or the
-            technique does not take it.
+    The rule behind :func:`validate_samples_per_point` and
+    :func:`sample_interval`; see the first for what is refused.
     """
     key = SAMPLES_PER_POINT_KEY
     if not isinstance(params, dict) or key not in params:
@@ -423,38 +422,10 @@ def _sample_count(technique: str, params: Any) -> int | None:
             f"{key} must be a whole number of 2 or more (the fast samples "
             f"that are averaged into one stored point); got {value!r}."
         )
-    return int(value)
+    count = int(value)
 
-
-def cv_sample_plan(params: Any) -> CvSamplePlan | None:
-    """Plan the fast samples of a CV with ``samples_per_point``.
-
-    Args:
-        params: CV parameters; a missing one is the CV default.
-
-    Returns:
-        The plan, or ``None`` without the key (every sample is stored).
-
-    Raises:
-        ValueError: As :func:`validate_samples_per_point`.
-    """
-    count = _sample_count("cv", params)
-    if count is None:
-        return None
-    return plan_cv_samples(count, {**_DEFAULTS["cv"], **params})
-
-
-def _sample_plan(params: Any) -> tuple[int, int] | None:
-    """Check a CA's ``samples_per_point``; return ``(N, interval in us)``.
-
-    The rule behind :func:`validate_samples_per_point` and
-    :func:`sample_interval`; see the first for what is refused.
-    """
-    key = SAMPLES_PER_POINT_KEY
-    count = _sample_count("ca", params)
-    if count is None:
-        return None
-    t_interval = params.get("t_interval", _DEFAULTS["ca"]["t_interval"])
+    default = _DEFAULTS[SAMPLES_PER_POINT_TECHNIQUES[0]]["t_interval"]
+    t_interval = params.get("t_interval", default)
     usable = (
         not isinstance(t_interval, bool)
         and isinstance(t_interval, (int, float))
@@ -476,17 +447,17 @@ def _sample_plan(params: Any) -> tuple[int, int] | None:
             f"{interval_s!r} s."
         )
 
-    most = interval_us // _MIN_SAMPLE_INTERVAL_US
+    most = interval_us // MIN_SAMPLE_INTERVAL_US
     if count > most:
         asked = f"{key} {count} with t_interval {interval_s!r} s"
         limit = (
-            f"at least {_MIN_SAMPLE_INTERVAL_US / 1e6:g} s between samples "
+            f"at least {MIN_SAMPLE_INTERVAL_US / 1e6:g} s between samples "
             "(500 samples a second, the fastest the instrument keeps time at)"
         )
         if most < 2:
             raise ValueError(
                 f"{asked} cannot be run: averaging needs {limit}, so "
-                f"t_interval must be {2 * _MIN_SAMPLE_INTERVAL_US / 1e6:g} s "
+                f"t_interval must be {2 * MIN_SAMPLE_INTERVAL_US / 1e6:g} s "
                 "or more."
             )
         raise ValueError(
@@ -527,9 +498,8 @@ def validate_samples_per_point(technique: str, params: Any) -> int | None:
     :func:`generate`, so a wrong value is refused before any script exists.
 
     The value must be an integer of 2 or more; a float is taken only when
-    it has no fractional part (``50.0``, as JSON may carry it). In a CV
-    the rest is up to ``cv_sampling.plan_cv_samples``. In CA the
-    instrument is given ``t_interval / N``, which must be at least
+    it has no fractional part (``50.0``, as JSON may carry it). The
+    instrument is then given ``t_interval / N``, which must be at least
     0.002 s, and ``t_interval`` in whole microseconds must be divisible by
     N, so that the sample interval in the script is exact and N samples
     span ``t_interval`` exactly. ``t_interval`` is read from *params*; a
@@ -544,19 +514,13 @@ def validate_samples_per_point(technique: str, params: Any) -> int | None:
         is then stored, as before).
 
     Raises:
-        ValueError: If the value or the parameters it is read with break a
-            rule above, or the technique is outside
+        ValueError: If the value or its ``t_interval`` breaks a rule above,
+            or the technique is outside
             :data:`SAMPLES_PER_POINT_TECHNIQUES`. The message names the
             numbers.
     """
-    count = _sample_count(technique, params)
-    if count is not None:
-        # Both raise for a number the instrument cannot sample at.
-        if str(technique).lower() == "cv":
-            cv_sample_plan(params)
-        else:
-            _sample_plan(params)
-    return count
+    plan = _sample_plan(technique, params)
+    return None if plan is None else plan[0]
 
 
 def expected_left_over(technique: str, params: Any) -> tuple[int, int] | None:
@@ -567,25 +531,19 @@ def expected_left_over(technique: str, params: Any) -> tuple[int, int] | None:
     lasts; what is left after the last full N is measured but not stored.
     The counts are per channel and come from the two times the script
     carries. A run that is stopped or paused leaves out other numbers.
-    A CV has no such count: it always leaves out the few samples before a
-    turn and at the end of a scan that do not fill a point.
 
     Args:
         technique: Technique identifier (any case).
         params: The technique parameters.
 
     Returns:
-        ``(points, left_over)``, or ``None`` without ``samples_per_point``,
-        for a CV, or with a ``t_run`` that is not a number (no script can
-        carry it).
+        ``(points, left_over)``, or ``None`` without ``samples_per_point``
+        or with a ``t_run`` that is not a number (no script can carry it).
 
     Raises:
         ValueError: As :func:`validate_samples_per_point`.
     """
-    if str(technique).lower() == "cv":
-        return None
-    _sample_count(technique, params)  # another technique is refused
-    plan = _sample_plan(params)
+    plan = _sample_plan(technique, params)
     if plan is None:
         return None
     count, sample_us = plan
@@ -615,8 +573,7 @@ def sample_interval(technique: str, params: Any) -> float:
     Raises:
         ValueError: As :func:`validate_samples_per_point`.
     """
-    _sample_count(technique, params)  # another technique is refused
-    plan = _sample_plan(params)
+    plan = _sample_plan(technique, params)
     if plan is not None:
         return plan[1] / 1e6
     defaults = _DEFAULTS.get(str(technique).lower(), {})
@@ -773,7 +730,6 @@ _DEFAULTS: dict[str, dict[str, Any]] = {
         "n_scans": 1,
         "cr": "100u",
         "bw_hz": 400,
-        "range_mode": "auto",
     },
     "ca": {
         "t_eq": 0.0,
@@ -914,7 +870,7 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     default script stays byte for byte what has been run on the
     instrument.
 
-    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA only) adds one
+    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA and CV) adds one
     line, ``set_acquisition_frac {fraction}``, directly after
     ``set_pgstat_mode 2``: that command sets the fraction back to 0.25, so
     the line has to follow it (manual v1.10 section 14.16.1). Without the
@@ -1249,23 +1205,12 @@ def _gen_cv(params: dict[str, Any]) -> list[str]:
     channel dimension into a single device-side loop, so script length
     scales with N only (not N × channels) and the buffer-overflow
     concern that originally motivated the device-side wrap is avoided.
-
-    ``samples_per_point`` (:data:`SAMPLES_PER_POINT_KEY`) changes one
-    value, the potential step: it becomes the small step of the plan, so
-    the instrument sends N samples for every stored point and the engine
-    stores their mean. The scan rate, and so the length of the run, stays.
     """
     _validate_cv_cycle(params)
     e_begin = _format_si(params.get("e_begin", -0.5))
     e_vertex1 = _format_si(params.get("e_vertex1", 0.5))
     e_vertex2 = _format_si(params.get("e_vertex2", -0.5))
-    plan = cv_sample_plan(params)
-    if plan is None:
-        e_step = _format_si(params.get("e_step", 0.01))
-    else:
-        # In whole microvolts: far nearer to the planned step than to the
-        # next one the instrument can make.
-        e_step = _format_si(round(plan.sample_step_v, 6))
+    e_step = _format_si(params.get("e_step", 0.01))
     scan_rate = _format_si(params.get("scan_rate", 0.1))
     n_scans = max(1, int(params.get("n_scans", 1)))
     scan_block = [

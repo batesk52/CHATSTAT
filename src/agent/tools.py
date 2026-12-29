@@ -183,12 +183,8 @@ def _cr_prop(technique: str | None = None) -> dict[str, Any]:
     }
 
 
-def _range_mode_prop(technique: str) -> dict[str, Any]:
-    """Schema for the current-range mode of a CA or CV."""
-    averaged = (
-        " mains_hz sets 'fixed' by itself; give 'fixed' yourself with "
-        "samples_per_point." if technique == "cv" else ""
-    )
+def _range_mode_prop() -> dict[str, Any]:
+    """Schema for the CA current-range mode."""
     return {
         "type": "string",
         "enum": list(RANGE_MODES),
@@ -202,7 +198,6 @@ def _range_mode_prop(technique: str) -> dict[str, Any]:
             "fixed range a larger current overloads instead of moving to "
             "a larger range. Change it only when the user asks, or to "
             "check whether a step in a trace comes from a range switch."
-            + averaged
         ),
     }
 
@@ -225,9 +220,10 @@ def _acquisition_frac_prop() -> dict[str, Any]:
             "gives 22.3 ms, neither a whole number of cycles. For other "
             "cases: share = cycles / (mains frequency x t_interval x "
             "0.893). On a dry strip 0.373 left under 1 nA of slow wave "
-            "where the default left 24 to 57 nA. It has not been measured "
-            "in a cell with liquid, at other intervals or with 50 Hz "
-            "mains. A large share leaves less time for the rest of each "
+            "where the default left 24 to 57 nA; in buffer at t_interval "
+            "0.04835, 0.386 left 1 nA where the default left 46 nA. It has "
+            "not been measured at other intervals or with 50 Hz mains. A "
+            "large share leaves less time for the rest of each "
             "interval and can make the instrument miss its sample times: "
             "after a run with this set, look in range_status for points "
             "with the status timing_not_met. Set it only when the user "
@@ -246,23 +242,22 @@ MainsSwitchReader = Callable[[], Optional[int]]
 
 _MAINS_HOW = {
     "cv": (
-        "Every stored point is then the mean of several fast samples over a "
-        "whole number of mains cycles. It sets samples_per_point and moves "
-        "scan_rate by up to 5% so that the cycles are whole (0.1 V/s becomes "
-        "0.0967 at e_step 0.005 and 60 Hz). The potential then moves in "
-        "smaller steps and the whole of each is measured, so more of the "
-        "charging current is in the curve: compare peak currents, charges "
-        "and capacitances only between CVs taken with the same "
-        "samples_per_point and cr. It also sets range_mode 'fixed', because "
-        "a range switch puts a false step of up to 0.3 uA in such a curve: "
-        "give cr just above the largest current you expect. A smaller cr "
-        "overloads; a much larger one resolves small currents poorly. On "
-        "the instrument the averaging removed the hum; the held range has "
-        "not run there yet."
+        "The instrument then measures over a whole number of mains cycles in "
+        "every potential step. It sets acquisition_frac (0.386 at e_step "
+        "0.005, scan_rate 0.1 and 60 Hz) and leaves e_step, scan_rate and "
+        "the current range as asked. A point must last long enough for one "
+        "cycle (23.3 ms at 60 Hz, 28 ms at 50 Hz). Every point is then "
+        "measured for longer and from earlier in its step than by default, "
+        "so more of the charging current can be in it: compare peak "
+        "currents, charges and capacitances only between CVs with the same "
+        "share. On the instrument the share was checked at a fixed "
+        "potential with the timing of a CV, where 46 nA of hum fell to 1 "
+        "nA; a CV itself has not run with it yet."
     ),
     "ca": (
         "Every stored point is then the mean of many fast samples over a "
-        "whole number of mains cycles. It sets samples_per_point."
+        "whole number of mains cycles. It sets samples_per_point and raises "
+        "a bw_hz under 400 to 400, which the fast samples need."
     ),
     "swv": (
         "The hum cancels between the two halves of a pulse when half a "
@@ -283,8 +278,7 @@ def _mains_prop(technique: str) -> dict[str, Any]:
         "enum": [0, *sorted(MAINS_FREQUENCIES)],
         "description": (
             "Mains noise cancelling: the mains frequency, 60 (North America) "
-            f"or 50. {_MAINS_HOW[technique]} A bw_hz under 400 is raised to "
-            "400 where fast samples need it. The result's "
+            f"or 50. {_MAINS_HOW[technique]} The result's "
             "'mains_cancelling' says what was changed: always tell the user "
             "the settings that were used. Left out, the window's own Mains "
             "noise cancelling switch decides (off unless the user set it); 0 "
@@ -296,26 +290,23 @@ def _mains_prop(technique: str) -> dict[str, Any]:
     }
 
 
-def _cv_samples_per_point_prop() -> dict[str, Any]:
-    """Schema for the CV samples averaged into one stored point."""
+#: The parameter ``mains_hz`` sets, which a request may not give as well.
+_MAINS_SETS = {"cv": ACQUISITION_FRAC_KEY, "ca": SAMPLES_PER_POINT_KEY}
+
+
+def _cv_acquisition_frac_prop() -> dict[str, Any]:
+    """Schema for the acquisition fraction of a CV."""
     return {
-        "type": "integer",
-        "minimum": 2,
+        "type": "number",
         "description": (
-            "Fast samples per stored point: a whole number of 2 or more. "
-            "The instrument makes potential steps this many times smaller "
-            "than e_step, and the mean of that many samples is stored as one "
-            "point, so e_step stays the spacing of the stored points. Left "
-            "out, every sample is stored, as before. To remove mains hum "
-            "give mains_hz instead, which works the number out. Give the "
-            "number itself only to repeat a run with the one it reported (at "
-            "the same scan_rate), or when the user names one; not together "
-            "with mains_hz. The instrument moves in whole steps of 0.537 mV "
-            "and needs 0.002 s per sample; a number that does not fit is "
-            "refused with one that does. The few samples before a turn and "
-            "at the end of a scan that do not fill a point are left out "
-            "('samples_left_out'). 'samples_late' is in the result only when "
-            "the instrument did not keep the rate: raise bw_hz then."
+            "Share of each potential step in which the instrument measures: "
+            "a number greater than 0 and less than 1 (MethodSCRIPT "
+            "set_acquisition_frac). Left out, the instrument uses its "
+            "default, 0.25. To remove mains hum give mains_hz instead, "
+            "which works the share out. Give the number itself only to "
+            "repeat a run with the share it reported (at the same e_step "
+            "and scan_rate), or when the user names one; not together with "
+            "mains_hz."
         ),
     }
 
@@ -335,7 +326,7 @@ def _apply_mains(
 
     Raises:
         ValueError: If ``mains_hz`` is not a frequency offered, comes with
-            ``samples_per_point``, or no settings near the asked ones work.
+            the parameter it sets, or no settings near the asked ones work.
     """
     args = dict(args)
     asked = args.pop(MAINS_ARG, None)
@@ -348,10 +339,11 @@ def _apply_mains(
         )
     else:
         mains_hz = asked
-        if asked and args.get(SAMPLES_PER_POINT_KEY) is not None:
+        sets = _MAINS_SETS.get(technique)
+        if asked and args.get(sets) is not None:
             raise ValueError(
-                f"Give {MAINS_ARG} or {SAMPLES_PER_POINT_KEY}, not both: "
-                f"{MAINS_ARG} sets the samples. Nothing was run."
+                f"Give {MAINS_ARG} or {sets}, not both: {MAINS_ARG} works it "
+                "out. Nothing was run."
             )
     if not mains_hz:
         return args, None
@@ -490,10 +482,9 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "Hz) that ripple_ratio cannot see. 'mains' in each channel's "
                 "noise block measures it there: verdict 'elevated' with "
                 "ripple_a, its half-height in amperes, makes noise_ok false. "
-                "Re-run with mains_hz=60 (or 50), which "
-                "averages it out; a low bw_hz only makes it smaller. "
-                "'averaged_out' means that such a run removed it. "
-                "'hidden' and 'not_judged' mean "
+                "Re-run with mains_hz=60 (or 50), which averages it out; a "
+                "low bw_hz only makes it smaller. The verdict of that run "
+                "says what is left. 'hidden' and 'not_judged' mean "
                 "it could not be looked for, not that it is absent; a sweep "
                 "of fewer than about 45 points is not judged."
                 + _RUN_RULES
@@ -528,9 +519,8 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
-                "range_mode": _range_mode_prop("cv"),
                 MAINS_ARG: _mains_prop("cv"),
-                SAMPLES_PER_POINT_KEY: _cv_samples_per_point_prop(),
+                ACQUISITION_FRAC_KEY: _cv_acquisition_frac_prop(),
             }),
         },
         {
@@ -592,7 +582,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
-                "range_mode": _range_mode_prop("ca"),
+                "range_mode": _range_mode_prop(),
                 MAINS_ARG: _mains_prop("ca"),
                 ACQUISITION_FRAC_KEY: _acquisition_frac_prop(),
                 SAMPLES_PER_POINT_KEY: _samples_per_point_prop(),

@@ -6,11 +6,11 @@ person or the agent asked for and gives back the settings to run, with a
 sentence that says what it did. What it can do depends on how the technique
 measures:
 
-- CA and CV: every stored point becomes the mean of fast samples over a
-  whole number of mains cycles (``samples_per_point``). The engine averages
-  while the samples arrive, so the live plot is already free of the hum.
-  Such a CV also stays on one current range (``range_mode`` "fixed"): a
-  range switch puts a false step in it.
+- CA: every stored point becomes the mean of fast samples over a whole
+  number of mains cycles (``samples_per_point``). The engine averages while
+  the samples arrive, so the live plot is already free of the hum.
+- CV: the instrument measures over a whole number of mains cycles in every
+  potential step (``acquisition_frac``). Step, scan rate and ranging stay.
 - The alternating CA: every visit to a channel takes as many of its 10 ms
   samples as fill whole cycles (``samples_per_visit``).
 - SWV: nothing is averaged. The net current is the difference of two
@@ -30,17 +30,22 @@ import math
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
-from src.techniques.cv_sampling import MIN_SAMPLE_INTERVAL_US, positive_number
 from src.techniques.mains import (
     MAINS_FREQUENCIES,
     REMOVED,
-    averages_out,
-    cv_mains_samples,
-    hum_left,
+    covers_whole_cycles,
+    cv_mains_share,
+    cv_point_interval,
+    hum_left_in_mean,
+    mains_cycles,
+    positive_number,
 )
 from src.techniques.scripts import (
+    ACQUISITION_FRAC_KEY,
+    MIN_SAMPLE_INTERVAL_US,
     SAMPLES_PER_POINT_KEY,
     technique_params,
+    validate_acquisition_frac,
     validate_samples_per_point,
 )
 
@@ -99,31 +104,13 @@ def _with_bandwidth(full: Mapping[str, Any], changed: dict[str, Any]) -> str:
     return f" Max Bandwidth {_FAST_BANDWIDTH_HZ} Hz instead of {bandwidth:g}."
 
 
-def _with_one_range(full: Mapping[str, Any], changed: dict[str, Any]) -> str:
-    """Hold the current range of an averaged CV; say so."""
-    if full.get("range_mode") != "fixed":
-        changed["range_mode"] = "fixed"
-    return (
-        f" The current range is held at {full['cr']}: set it just above your "
-        "largest current."
-    )
-
-
-def _refuse_own_samples(samples: int, mains_hz: int) -> None:
-    raise ValueError(
-        f"Samples per point is set to {samples}, and that many do not cover "
-        f"whole cycles of {mains_hz} Hz. Empty that field and the number is "
-        "picked for you."
-    )
-
-
 def _ca_samples(t_interval: float, mains_hz: int) -> Optional[int]:
     """The most samples of one CA point that average the hum out."""
     total_us = round(t_interval * 1e6)
     most = min(_MOST_CA_SAMPLES, total_us // MIN_SAMPLE_INTERVAL_US)
     for samples in range(most, 1, -1):
         if total_us % samples == 0 and (
-            hum_left(samples, total_us / samples / 1e6, mains_hz) <= REMOVED
+            hum_left_in_mean(samples, total_us / samples / 1e6, mains_hz) <= REMOVED
         ):
             return samples
     return None
@@ -136,8 +123,12 @@ def _cancel_ca(
     own = validate_samples_per_point("ca", dict(full))
     changed: dict[str, Any] = {}
     if own is not None:
-        if hum_left(own, t_interval / own, mains_hz) > REMOVED:
-            _refuse_own_samples(own, mains_hz)
+        if hum_left_in_mean(own, t_interval / own, mains_hz) > REMOVED:
+            raise ValueError(
+                f"Samples per point is set to {own}, and that many do not "
+                f"cover whole cycles of {mains_hz} Hz. Empty that field and "
+                "the number is picked for you."
+            )
         samples = own
     else:
         samples = _ca_samples(t_interval, mains_hz)
@@ -161,29 +152,24 @@ def _cancel_ca(
 def _cancel_cv(
     full: Mapping[str, Any], mains_hz: int
 ) -> tuple[dict[str, Any], str]:
-    changed: dict[str, Any] = {}
-    bandwidth = _with_bandwidth(full, changed)
-    fast = {**full, **changed}
-    if full.get(SAMPLES_PER_POINT_KEY) is not None:
-        samples = validate_samples_per_point("cv", fast)
-        if not averages_out(fast, mains_hz):
-            _refuse_own_samples(samples, mains_hz)
-        held = _with_one_range(full, changed)
-        return changed, (
-            f"Each point is the mean of the {samples} fast samples set "
-            f"below, over whole mains cycles.{bandwidth}{held}"
+    own = validate_acquisition_frac("cv", dict(full))
+    if own is not None:
+        cycles = mains_cycles(own, cv_point_interval(full), mains_hz)
+        if not covers_whole_cycles(cycles):
+            raise ValueError(
+                f"Measuring share is set to {own:g}, which covers "
+                f"{cycles:.2f} cycles of {mains_hz} Hz, not a whole number. "
+                "Empty that field and the share is picked for you."
+            )
+        return {}, (
+            f"Each point is measured over {_cycles(round(cycles))}, with the "
+            f"measuring share of {own:g} set below."
         )
-    fit = cv_mains_samples(fast, mains_hz)
-    changed[SAMPLES_PER_POINT_KEY] = fit.samples
-    asked = positive_number(full, "scan_rate")
-    rate = ""
-    if fit.scan_rate != asked:
-        changed["scan_rate"] = fit.scan_rate
-        rate = f" Scan rate {fit.scan_rate:g} V/s instead of {asked:g}."
-    held = _with_one_range(full, changed)
-    return changed, (
-        f"Each point is the mean of {fit.samples} fast samples over "
-        f"{_cycles(fit.cycles)}.{rate}{bandwidth}{held}"
+    fit = cv_mains_share(full, mains_hz)
+    return {ACQUISITION_FRAC_KEY: fit.share}, (
+        f"Each point is measured over {_cycles(fit.cycles)} "
+        f"({fit.averaging_s * 1e3:.1f} ms) of its potential step. Measuring "
+        f"share {fit.share:g} instead of 0.25; step and scan rate stay."
     )
 
 
@@ -192,7 +178,7 @@ def _cancel_ca_alt_mux(
 ) -> tuple[dict[str, Any], str]:
     asked = int(positive_number(full, "samples_per_visit"))
     samples = max(asked, _LEAST_VISIT_SAMPLES)
-    while hum_left(samples, _VISIT_SAMPLE_S, mains_hz) > 1e-6:
+    while hum_left_in_mean(samples, _VISIT_SAMPLE_S, mains_hz) > 1e-6:
         samples += 1
     changed: dict[str, Any] = {}
     longer = ""

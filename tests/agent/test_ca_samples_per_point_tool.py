@@ -39,7 +39,7 @@ KEY = "samples_per_point"
 # ---------------------------------------------------------------------------
 
 
-def test_run_ca_and_run_cv_offer_it_and_no_other_tool_does() -> None:
+def test_run_ca_schema_offers_it_and_no_other_tool_does() -> None:
     defs = {d["name"]: d for d in build_tool_defs()}
 
     schema = defs["run_ca"]["input_schema"]
@@ -49,7 +49,7 @@ def test_run_ca_and_run_cv_offer_it_and_no_other_tool_does() -> None:
     assert KEY not in schema.get("required", [])
     assert KEY in defs["run_ca"]["description"]
     for name, definition in defs.items():
-        if name not in ("run_ca", "run_cv"):
+        if name != "run_ca":
             properties = definition["input_schema"].get("properties", {})
             assert KEY not in properties, name
 
@@ -156,7 +156,7 @@ def test_config_refuses_a_count_that_does_not_divide_t_interval() -> None:
         build_technique_config("ca", {KEY: 3, "t_interval": 0.1})
 
 
-@pytest.mark.parametrize("technique", ["lsv", "swv", "eis", "ca_alt_mux"])
+@pytest.mark.parametrize("technique", ["cv", "swv", "eis", "ca_alt_mux"])
 def test_config_refuses_it_for_other_techniques(technique: str) -> None:
     with pytest.raises(ValueError, match="Unknown parameter"):
         build_technique_config(technique, {KEY: 50})
@@ -305,7 +305,7 @@ def test_run_ca_tool_refuses_a_count_the_interval_cannot_take(
 
 def test_other_run_tools_refuse_the_parameter() -> None:
     registry, _ = _registry()
-    result = _call(registry, "run_swv", {"channels": [1], KEY: 50})
+    result = _call(registry, "run_cv", {"channels": [1], KEY: 50})
 
     assert result["ok"] is False
     assert "Unknown parameter" in result["error"]
@@ -484,7 +484,7 @@ def test_save_sequence_refuses_a_wrong_value_and_names_the_step(
     assert not path.exists()
 
 
-@pytest.mark.parametrize("technique", ["lsv", "swv", "eis", "ca_alt_mux"])
+@pytest.mark.parametrize("technique", ["cv", "swv", "eis", "ca_alt_mux"])
 def test_save_tools_refuse_it_for_other_techniques(
     tmp_path, technique: str
 ) -> None:

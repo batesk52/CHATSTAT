@@ -488,7 +488,7 @@ class TechniquePanel(QGroupBox):
     def get_params(self) -> dict[str, Any]:
         """Collect current parameter values from the fields.
 
-        An optional field left empty (the CA measuring share, the
+        An optional field left empty (the measuring share, the CA
         samples per point) gives no key at all, so the run's script is
         unchanged. A value in it that cannot be used is returned as
         typed; :meth:`param_problem` names it and ``TechniqueConfig``
@@ -548,7 +548,7 @@ class TechniquePanel(QGroupBox):
           extra item, so they never pile up). A current range the list
           does not hold is never added.
 
-        An optional field (the CA measuring share, the samples per
+        An optional field (the measuring share, the CA samples per
         point) is different, because it can show anything: a number is
         shown, ``None`` empties it, and a value that cannot be used is
         shown as it is, so the next Start refuses it instead of running

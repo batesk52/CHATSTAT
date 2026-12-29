@@ -73,8 +73,8 @@ def test_the_cv_description_says_what_a_caller_needs_to_know() -> None:
     assert "SLOW wave" in text and "mains_hz=60" in text
     assert "not that it is absent" in text
     assert "charging current" in mains["description"]
-    assert "range_mode 'fixed'" in mains["description"]
-    assert "held range has not run there yet" in mains["description"]
+    assert "only between CVs with the same share" in mains["description"]
+    assert "a CV itself has not run with it yet" in mains["description"]
     assert "mains_hz" not in _definition("run_eis")["input_schema"]["properties"]
 
 
@@ -83,18 +83,25 @@ def test_a_cv_runs_with_the_settings_that_cancel_it() -> None:
     result = _call(registry, "run_cv", {**_RUN, "bw_hz": 10, "mains_hz": 60})
 
     assert result["ok"] is True, result
-    assert result["params"]["samples_per_point"] == 9
-    assert result["params"]["scan_rate"] == 0.096703
+    assert result["params"]["acquisition_frac"] == 0.386
     assert "mains_hz" not in result["params"]
     done = result["mains_cancelling"]
     assert done["cancelled"] is True and done["set_by"] == "mains_hz"
     assert done["changed"] == {
-        "bw_hz": {"asked": 10, "used": 400},
-        "range_mode": {"asked": "auto", "used": "fixed"},
-        "samples_per_point": {"asked": None, "used": 9},
-        "scan_rate": {"asked": 0.1, "used": 0.096703},
+        "acquisition_frac": {"asked": None, "used": 0.386},
     }
-    assert result["averaging"]["mains_cycles"]["60"] == pytest.approx(3, abs=1e-3)
+    cycles = result["measuring_share"]["mains_cycles"]
+    assert cycles["60"] == pytest.approx(1, abs=1e-3)
+
+
+def test_a_share_can_be_given_as_a_number() -> None:
+    registry, _ = _registry()
+    result = _call(registry, "run_cv", {**_RUN, "acquisition_frac": 0.3})
+
+    assert result["params"]["acquisition_frac"] == 0.3
+    assert result["measuring_share"]["mains_cycles"]["60"] == pytest.approx(
+        0.777, abs=1e-3
+    )
 
 
 @pytest.mark.parametrize(
@@ -114,15 +121,19 @@ def test_ca_and_swv_take_it_too(tool: str, asked: dict, changed: dict) -> None:
     assert result["params"].items() >= changed.items()
 
 
-@pytest.mark.parametrize("extra", [{}, {"mains_hz": None}, {"mains_hz": 0}])
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"mains_hz": None}, {"mains_hz": 0}, {"acquisition_frac": None}],
+    ids=repr,
+)
 def test_without_it_nothing_is_set(extra: dict) -> None:
     registry, _ = _registry()
     result = _call(registry, "run_cv", {**_RUN, **extra})
 
     assert result["ok"] is True, result
-    assert "samples_per_point" not in result["params"]
-    assert result["params"]["scan_rate"] == 0.1
-    assert "mains_cancelling" not in result and "averaging" not in result
+    assert "acquisition_frac" not in result["params"]
+    assert "mains_cancelling" not in result
+    assert "measuring_share" not in result
 
 
 @pytest.mark.parametrize("bad", [55, -60, 120, True, "60", 60.5], ids=repr)
@@ -133,14 +144,17 @@ def test_another_frequency_is_refused(bad) -> None:
 
 
 def test_both_together_are_refused() -> None:
-    assert "not both" in _refused(
-        {**_RUN, "mains_hz": 60, "samples_per_point": 9}
+    assert "Give mains_hz or acquisition_frac, not both" in _refused(
+        {**_RUN, "mains_hz": 60, "acquisition_frac": 0.3}
+    )
+    assert "Give mains_hz or samples_per_point, not both" in _refused(
+        {"channels": [1], "mains_hz": 60, "samples_per_point": 50}, "run_ca"
     )
 
 
 def test_a_run_that_cannot_be_helped_is_refused_with_what_would_do() -> None:
-    message = _refused({**_RUN, "scan_rate": 0.2, "mains_hz": 60})
-    assert "Use an e_step of 0.0032 V or 0.0059 V" in message
+    message = _refused({**_RUN, "e_step": 0.002, "mains_hz": 60})
+    assert "21.5 ms" in message and "V/s or less at this e_step" in message
     assert "Nothing was run" in message
 
     message = _refused({"channels": [1], "mains_hz": 60}, "run_swv")
@@ -150,9 +164,8 @@ def test_a_run_that_cannot_be_helped_is_refused_with_what_would_do() -> None:
 def test_the_window_s_switch_applies_and_is_reported() -> None:
     result = _call(_with_switch(60), "run_cv", dict(_RUN))
 
-    assert result["params"]["samples_per_point"] == 9
+    assert result["params"]["acquisition_frac"] == 0.386
     assert result["mains_cancelling"]["set_by"] == "the window's switch"
-    assert result["mains_cancelling"]["changed"]["scan_rate"]["asked"] == 0.1
 
 
 def test_the_request_wins_over_the_switch() -> None:
@@ -162,7 +175,7 @@ def test_the_request_wins_over_the_switch() -> None:
     other = _call(registry, "run_ca", {"channels": [1], "t_run": 1.0,
                                        "t_interval": 0.02, "mains_hz": 50})
 
-    assert "samples_per_point" not in plain["params"]
+    assert "acquisition_frac" not in plain["params"]
     assert "mains_cancelling" not in plain
     assert other["mains_cancelling"]["mains_hz"] == 50
 
@@ -191,12 +204,12 @@ def test_the_summary_reports_the_hum_and_where_it_shows() -> None:
     json.dumps(summary)
 
 
-def test_a_saved_cv_preset_and_sequence_keep_the_samples(tmp_path) -> None:
+def test_a_saved_cv_preset_and_sequence_keep_the_share(tmp_path) -> None:
     tools = _preset_tools()
     preset, sequence = tmp_path / "cv.mux16", tmp_path / "cv.mux16seq"
     step = {
         "technique": "cv", "channels": [1],
-        "params": {"e_step": 0.005, "samples_per_point": 9},
+        "params": {"e_step": 0.005, "acquisition_frac": 0.386},
     }
 
     saved = asyncio.run(
@@ -211,13 +224,13 @@ def test_a_saved_cv_preset_and_sequence_keep_the_samples(tmp_path) -> None:
     assert saved["ok"] is True and saved_steps["ok"] is True
     loaded = asyncio.run(tools["load_preset"]({"path": str(preset)}))
     steps = asyncio.run(tools["load_sequence"]({"path": str(sequence)}))
-    assert '"samples_per_point": 9' in json.dumps(loaded)
-    assert '"samples_per_point": 9' in json.dumps(steps)
+    assert '"acquisition_frac": 0.386' in json.dumps(loaded)
+    assert '"acquisition_frac": 0.386' in json.dumps(steps)
 
 
-@pytest.mark.parametrize("samples", [None, 9])
-def test_the_files_name_the_samples_only_when_set(tmp_path, samples) -> None:
-    result: MeasurementResult = _cv(n_scans=1, samples=samples)
+@pytest.mark.parametrize("share", [None, 0.386])
+def test_the_files_name_the_share_only_when_set(tmp_path, share) -> None:
+    result: MeasurementResult = _cv(n_scans=1, share=share)
     CSVExporter().export_csv(result, str(tmp_path / "csv"))
     session = tmp_path / "run.pssession"
     PsSessionExporter().export_pssession(result, str(session))
@@ -225,8 +238,9 @@ def test_the_files_name_the_samples_only_when_set(tmp_path, samples) -> None:
     csv = "".join(
         p.read_text(encoding="utf-8") for p in (tmp_path / "csv").rglob("*.csv")
     )
-    assert ("samples_per_point=9" in csv) is (samples is not None)
-    assert session.stat().st_size > 0
+    block = session.read_text(encoding="utf-16")
+    assert ("acquisition_frac=0.386" in csv) is (share is not None)
+    assert ("ACQUISITION_FRAC=" in block) is (share is not None)
 
 
 @pytest.mark.parametrize(
