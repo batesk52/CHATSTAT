@@ -408,7 +408,7 @@ class MainWindow(QMainWindow):
         # gates closing/repreviewing the recording tab out from under it.
         self._run_in_progress = False
         # Settings of an agent run the engine accepted but has not started
-        # yet; shown in the Technique panel on measurement_started, dropped
+        # yet; shown in the Settings dock on measurement_started, dropped
         # on measurement_error (see _show_agent_run_settings).
         self._pending_agent_config: Optional[TechniqueConfig] = None
         self._plot_container: Optional[EISPlotContainer] = None
@@ -562,7 +562,7 @@ class MainWindow(QMainWindow):
         self._pending_agent_config = config
 
     def _apply_pending_agent_settings(self, technique: str) -> None:
-        """Show the started agent run's technique and settings in the panel.
+        """Show the started agent run's settings and electrodes.
 
         Called at the end of :meth:`_on_measurement_started`, after
         ``_run_in_progress`` is set, so the technique change does not
@@ -571,8 +571,10 @@ class MainWindow(QMainWindow):
         and the field keeps its old value. An optional field (the CA
         measuring share, the CA samples per point) shows the run's value
         and is emptied when the run has none, so it never shows a setting
-        the run did not use. Display only: a failure is logged and never
-        affects the run.
+        the run did not use. The electrode table shows the run's working
+        electrodes and their RE/CE, so **Start** then measures the same
+        cell and not the one the person picked before. Display only: a
+        failure is logged and never affects the run.
         """
         config = self._pending_agent_config
         if config is None:
@@ -602,6 +604,9 @@ class MainWindow(QMainWindow):
                 config.params, complete=True
             )
             self._tech_panel.clear_preset_selection()
+            self._wiring_panel.set_pairs(
+                config.channels, config.re_ce_channels
+            )
             if skipped:
                 shown = ", ".join(
                     f"{name}={config.params[name]}" for name in skipped

@@ -229,6 +229,64 @@ def test_a_run_that_fails_before_it_starts_leaves_the_panel(window) -> None:
     assert tech.get_params() == before
 
 
+_ON_5 = {"channels": [5], "re_ce_channels": [5]}
+
+
+def _start_agent_run(window, config) -> None:
+    window._show_agent_run_settings(config)  # noqa: SLF001
+    window._agent_adapter._agent_run_active = True  # noqa: SLF001
+    window._on_measurement_started(config.technique)  # noqa: SLF001
+
+
+@pytest.mark.parametrize(
+    "channels, re_ce",
+    [([5], [5]), ([2, 7], [2, 7]), ([3, 4], [15, 15]), ([16], [16])],
+)
+def test_the_electrode_table_shows_the_run(window, channels, re_ce) -> None:
+    table = window._wiring_panel  # noqa: SLF001
+    table.set_pairs([1], [15])
+    config = build_technique_config(
+        "cv", {"channels": channels, "re_ce_channels": re_ce}
+    )
+    window._show_agent_run_settings(config)  # noqa: SLF001
+    assert table.selected_pairs() == ([1], [15])  # not before it starts
+
+    _start_agent_run(window, config)
+    assert table.selected_pairs() == (channels, re_ce)
+
+
+def test_a_run_without_wiring_shows_the_shared_position(window) -> None:
+    table = window._wiring_panel  # noqa: SLF001
+    table.set_pairs([5], [5])
+    _start_agent_run(
+        window, build_technique_config("ca", {"channels": [1, 2]})
+    )
+    assert table.selected_pairs() == ([1, 2], [15, 15])
+
+
+def test_the_setup_row_no_longer_names_another_setup(window) -> None:
+    window._on_electrode_preset_selected("die_16_external")  # noqa: SLF001
+    row = window._electrode_config_panel  # noqa: SLF001
+    assert row.selected_electrode_preset() == "die_16_external"
+    _start_agent_run(
+        window,
+        build_technique_config("cv", _ON_5),
+    )
+    assert not row.selected_electrode_preset()
+
+
+def test_a_run_that_fails_before_it_starts_leaves_the_table(window) -> None:
+    table = window._wiring_panel  # noqa: SLF001
+    table.set_pairs([1], [15])
+    window._show_agent_run_settings(  # noqa: SLF001
+        build_technique_config("cv", _ON_5)
+    )
+    window._agent_adapter._agent_run_active = True  # noqa: SLF001
+    window._on_measurement_error("Script generation failed: x")  # noqa: SLF001
+    window._on_measurement_started("cv")  # noqa: SLF001
+    assert table.selected_pairs() == ([1], [15])
+
+
 def test_a_range_the_panel_cannot_show_is_named(window) -> None:
     tech = window._tech_panel  # noqa: SLF001
     config = build_technique_config("eis", {"cr": "63u"})

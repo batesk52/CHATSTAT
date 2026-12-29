@@ -6,6 +6,8 @@ Task tracking for this repository.
 
 ## In Progress
 
+- [WAITING | 2026-12-29] src/gui/main_window.py, tests, docs - The electrode table follows the agent's runs. The Settings dock showed the technique and settings of a run that the agent started, but the electrode table kept what the person had picked before: during a run on channel 5 it still named channel 1 with RE/CE 15, and **Start** would have measured that one. The table now shows the run's working electrodes and RE/CE, and the Setup row goes to "(Custom)". As with the settings, nothing changes for a run that fails before it starts. Checked: 2091 passed, 2 skipped, 1 xfailed; smoke_tools, smoke_engine_adapter and smoke_main_window print SMOKE PASS. Found on the instrument; the fix itself ran in tests only.
+
 - [WAITING | 2026-12-28] src/engine/measurement_engine.py, src/data/, src/gui/, src/techniques/scripts.py, src/agent/, docs, tests - Three faults in chronoamperometry that a review of pull requests #15 to #19 found are fixed, and what a review of these fixes found (branch fix/ca-review-findings, on top of the five pull requests).
   - **Preset without a range mode.** A CA preset saved before Range selection existed, and the built-in one, left the form on `fixed` if it was there. The form now goes back to `auto` (`TechniquePanel.set_params(complete=True)`). The measuring share and the samples per point were already emptied.
   - **Samples left out.** With `samples_per_point`, samples that do not fill a point are still not stored, but the number is now counted per channel, shown in the window and in the agent's result, and saved in both CSV headers and in the `.pssession` file. Start and the Sequence dock's Run say so beforehand when `t_run` does not divide evenly.
