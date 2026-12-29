@@ -1,6 +1,7 @@
 """The Mains noise cancelling switch of the Technique panel.
 
-One choice (Off, 60 Hz or 50 Hz) for every technique. Below it a line says
+One choice (Off, 60 Hz or 50 Hz) for every technique; the window sets it to
+the saved one, 60 Hz until the person picks another. Below it a line says
 what the switch does to the run set up in the form, or why it can do nothing
 for it, and follows every change of the form. The form keeps the values the
 person typed; the settings the switch adds are applied when a run starts
@@ -33,8 +34,9 @@ from src.techniques.mains_cancel import (
 
 _TOOLTIP = (
     "<qt><p>Keeps the hum of the power lines out of the measurement, while "
-    "it runs. Pick your mains frequency: 60 Hz in North America, 50 Hz in "
-    "Europe and most other places.</p>"
+    "it runs. Pick your mains frequency: 60 Hz in North America (the "
+    "default), 50 Hz in Europe and most other places. Your choice is "
+    "kept.</p>"
     "<p>CA and the alternating CA store the mean of many fast samples over "
     "whole mains cycles. A CV measures over whole mains cycles in every "
     "potential step. SWV cancels the hum between the two halves of "

@@ -285,11 +285,11 @@ def _mains_prop(technique: str) -> dict[str, Any]:
             f"or 50. {_MAINS_HOW[technique]} The result's "
             "'mains_cancelling' says what was changed: always tell the user "
             "the settings that were used. Left out, the window's own Mains "
-            "noise cancelling switch decides (off unless the user set it); 0 "
-            "runs without it. Give it when the user asks for a run without "
-            "hum or ripple. The run is refused when no settings near the "
-            "asked ones do it; the message says which would. The switch in "
-            "the window then shows what you gave here."
+            "noise cancelling switch decides (60 Hz unless the user picked "
+            "something else); 0 runs without it. Give it when the user asks "
+            "for a run without hum or ripple. The run is refused when no "
+            "settings near the asked ones do it; the message says which "
+            "would. The switch in the window then shows what you gave here."
         ),
     }
 

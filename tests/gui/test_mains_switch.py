@@ -44,7 +44,7 @@ def _cv(win) -> None:
     )
 
 
-def test_it_is_off_and_silent_at_first(qapp) -> None:  # noqa: F811
+def test_the_panel_alone_has_it_off(qapp) -> None:  # noqa: F811
     panel = TechniquePanel()
 
     assert panel.mains_switch.mains_hz() is None
@@ -189,11 +189,40 @@ def test_the_choice_is_kept_for_the_next_start(window) -> None:  # noqa: F811
     _switch(window).set_mains_hz(None)
     assert app_settings.get_mains_cancelling_hz() is None
 
+    other = MainWindow()
+    try:
+        assert _switch(other).mains_hz() is None
+        assert other._mains_hz is None  # noqa: SLF001
+    finally:
+        other.close()
 
-@pytest.mark.parametrize("stored", [None, 0, 55, "60", True])
-def test_a_stored_value_that_cannot_be_used_is_off(stored) -> None:
+
+def test_a_new_window_cancels_60_hz(qapp) -> None:  # noqa: F811
+    """Nobody has to know about the switch to get a CV without hum."""
+    win = MainWindow()
+    try:
+        assert _switch(win).mains_hz() == 60
+        assert win._mains_hz == 60  # noqa: SLF001 - for the agent's runs
+        assert win._sequence_panel._mains_provider() == 60  # noqa: SLF001
+        _cv(win)
+        settings = win._tech_panel.mains_settings()  # noqa: SLF001
+        assert settings.params[SHARE] == 0.386
+        assert "16.7 of the 48.4 ms" in _switch(win).note()
+    finally:
+        win.close()
+
+
+@pytest.mark.parametrize("stored", [None, 55, "60", True, [], -60])
+def test_a_stored_value_that_cannot_be_used_is_the_default(stored) -> None:
     app_settings._write({"mains_cancelling_hz": stored})  # noqa: SLF001
 
+    assert app_settings.get_mains_cancelling_hz() == 60
+
+
+def test_off_is_a_stored_choice() -> None:
+    assert app_settings.get_mains_cancelling_hz() == 60
+    app_settings.set_mains_cancelling_hz(None)
+    assert app_settings._read(None)["mains_cancelling_hz"] == 0  # noqa: SLF001
     assert app_settings.get_mains_cancelling_hz() is None
 
 

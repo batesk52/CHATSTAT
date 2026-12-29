@@ -135,3 +135,8 @@ Each lesson follows this pattern:
   **Mistake:** The measuring share of a CV was offered as a field and as an argument of `run_cv`, although mains noise cancelling works it out. An agent's run left 0.386 in the field, which would have stopped the cancelling at the next scan rate. The user asked why the setting was there at all.
   **Root Cause:** The CA field was carried over to the CV without asking what a person would use it for. The value follows from the mains frequency, the step and the scan rate.
   **Rule:** Offer a setting only when a person or an agent has a choice to make with it. A value that follows from other settings is worked out when the run starts, shown in the note, the result and the files, and never offered as a field or an argument.
+
+- **Date:** 2026-12-29
+  **Mistake:** Mains noise cancelling was shipped switched off. In a freshly started window the first CV had its ripple back, and nothing said why. The user had asked whether it was really automatic.
+  **Root Cause:** The default was chosen to keep every script as it was, not from what a person at the bench expects of a new window. The runs that proved it had all asked for it by name.
+  **Rule:** Test a fix the way a person meets it: a new window, no saved settings, nothing said about the feature. If it helps nearly every run and warns where it cannot, make it the default, and store Off as a choice of its own.

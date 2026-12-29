@@ -63,6 +63,8 @@ _DEFAULT_SETTINGS_FILE = os.path.join(
 _LAST_PRESET_FILE_KEY = "last_preset_file"
 _EXPORT_DIR_KEY = "export_dir"
 _MAINS_CANCELLING_KEY = "mains_cancelling_hz"
+#: What the switch cancels until the person picks something else.
+_DEFAULT_MAINS_HZ = 60
 _AGENT_API_KEY_KEY = "agent_api_key"
 _AGENT_MODEL_KEY = "agent_model"
 _AGENT_MAX_POTENTIAL_KEY = "agent_max_abs_potential_v"
@@ -163,12 +165,13 @@ def set_last_preset_file(
 def get_mains_cancelling_hz(path: Optional[str] = None) -> Optional[int]:
     """Return the mains frequency the window's switch cancels.
 
-    ``None`` is off, which is also what a missing or unusable value means.
+    ``None`` is off, which the person must have picked (it is stored as 0).
+    A missing or unusable value means the default, 60 Hz.
     """
     value = _read(path).get(_MAINS_CANCELLING_KEY)
-    if isinstance(value, bool) or value not in (50, 60):
-        return None
-    return int(value)
+    if isinstance(value, bool) or value not in (0, 50, 60):
+        return _DEFAULT_MAINS_HZ
+    return int(value) or None
 
 
 def set_mains_cancelling_hz(
@@ -176,10 +179,7 @@ def set_mains_cancelling_hz(
 ) -> None:
     """Remember the mains frequency of the switch (``None`` for off)."""
     data = _read(path)
-    if mains_hz:
-        data[_MAINS_CANCELLING_KEY] = int(mains_hz)
-    else:
-        data.pop(_MAINS_CANCELLING_KEY, None)
+    data[_MAINS_CANCELLING_KEY] = int(mains_hz or 0)
     _write(data, path)
 
 

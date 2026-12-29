@@ -30,6 +30,7 @@ import PyQt6.QtWidgets as QtWidgets  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from src.agent.engine_adapter import build_technique_config  # noqa: E402
+from src.data import app_settings  # noqa: E402
 from src.data.electrode_presets import ElectrodePresetManager  # noqa: E402
 from src.data.models import TechniqueConfig  # noqa: E402
 from src.data.presets import Preset, PresetManager  # noqa: E402
@@ -152,6 +153,8 @@ def qapp():
 
 @pytest.fixture()
 def window(qapp, tmp_path, monkeypatch):
+    # These tests are about what the form holds: no hum cancelling on top.
+    app_settings.set_mains_cancelling_hz(None)
     win = MainWindow()
     # Stores of its own: the person's files are never written.
     win._electrode_mgr = ElectrodePresetManager(  # noqa: SLF001
