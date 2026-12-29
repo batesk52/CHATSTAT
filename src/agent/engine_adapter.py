@@ -41,6 +41,8 @@ from serial.tools import list_ports as _serial_list_ports
 from PyQt6.QtCore import Qt
 
 from src.agent.bridge import SignalTimeoutError, await_signal, run_on_gui
+from src.agent.mains_note import mains_note
+from src.agent.mains_ripple import cv_mains_ripple
 from src.agent.start_spike import start_spike_hint
 from src.agent.cv_currents import (
     cv_currents,
@@ -66,7 +68,9 @@ from src.agent.request_limits import (
 )
 from src.data.exporters import PsSessionExporter
 from src.data.models import TechniqueConfig
+from src.techniques.mains import describe_cv_share
 from src.techniques.scripts import (
+    ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
     at_top_of_suggested_ranges,
     next_larger_current_range,
@@ -840,9 +844,13 @@ def cv_noise(
 
     Caveats the agent should respect: it is an UNCALIBRATED, comparative index
     (drive it down across re-runs at fixed scan_rate/e_step), not a noise
-    amplitude. Mains pickup whose apparent period (set by scan_rate/e_step) is
+    amplitude. A wave whose apparent period (set by scan_rate/e_step) is
     longer than ~2× the detrend window is treated as trend and will not register,
-    so a "clean" verdict is necessary, not sufficient.
+    so a low index is necessary, not sufficient. Mains pickup is often such a
+    wave, because the sampling folds it. For a CV, whose point rate follows
+    from its parameters, it is therefore looked for at the place it folds to
+    (``mains_ripple.cv_mains_ripple``); a line found there makes the channel
+    "elevated" whatever the index says.
 
     Args:
         result: The finished ``MeasurementResult``.
@@ -851,9 +859,11 @@ def cv_noise(
 
     Returns:
         ``{"noise_ok": bool, "per_channel": {ch: {points, dropped_points,
-        ripple_ratio, verdict}}, "note": str}``. ``ripple_ratio`` is None when
-        there are too few points; ``verdict`` is ``"clean"`` / ``"elevated"`` /
-        ``"insufficient_data"``.
+        ripple_ratio, verdict}}, "note": str, "mains_folding": dict | None}``.
+        ``ripple_ratio`` is None when there are too few points; ``verdict`` is
+        ``"clean"`` / ``"elevated"`` / ``"insufficient_data"``. A judged
+        channel of a CV also has ``mains``, and ``mains_folding`` then says
+        where 60 Hz and 50 Hz show (see ``cv_mains_ripple`` for both).
     """
     by_channel: dict[int, list[float]] = {}
     dropped: dict[int, int] = {}
@@ -870,7 +880,12 @@ def cv_noise(
             continue
         by_channel.setdefault(dp.channel, []).append(c)
 
+    mains: dict[str, Any] = {"folding": None, "per_channel": {}}
+    if getattr(result, "technique", None) == "cv":
+        mains = cv_mains_ripple(result)
+
     per_channel: dict[str, dict[str, Any]] = {}
+    scattered: list[str] = []  # elevated by the ripple index
     channels = sorted(
         set(int(c) for c in channels_requested) | set(by_channel)
     )
@@ -887,6 +902,7 @@ def cv_noise(
                 "ripple_ratio": None,
                 "verdict": "insufficient_data",
             }
+            mains["per_channel"].pop(str(ch), None)
             continue
         span = max(cur) - min(cur)
         resid = _median_detrend(cur, _NOISE_MEDIAN_WINDOW)
@@ -894,15 +910,18 @@ def cv_noise(
         mad = statistics.median([abs(r - med) for r in resid])
         sigma = 1.4826 * mad  # robust residual standard deviation
         ripple_ratio = (sigma / span) if span > 0 else 0.0
-        verdict = (
-            "elevated" if ripple_ratio >= _NOISE_RIPPLE_FLAG else "clean"
-        )
+        if ripple_ratio >= _NOISE_RIPPLE_FLAG:
+            scattered.append(str(ch))
+        lines = mains["per_channel"].get(str(ch), {})
+        hum = any(line["verdict"] == "elevated" for line in lines.values())
         per_channel[str(ch)] = {
             "points": n,
             "dropped_points": n_dropped,
             "ripple_ratio": round(ripple_ratio, 4),
-            "verdict": verdict,
+            "verdict": "elevated" if hum or str(ch) in scattered else "clean",
         }
+        if lines:
+            per_channel[str(ch)]["mains"] = lines
 
     flagged = [c for c, q in per_channel.items() if q["verdict"] == "elevated"]
     clean = [c for c, q in per_channel.items() if q["verdict"] == "clean"]
@@ -927,14 +946,22 @@ def cv_noise(
                 "kept); no noise verdict for them."
             )
         note = " ".join(parts) or "No channel returned data to judge."
+    elif not scattered:
+        note = ""
     else:
         note = (
-            f"Channel(s) {flagged} show an elevated ripple index — usually "
+            f"Channel(s) {scattered} show an elevated ripple index — usually "
             "50/60 Hz mains pickup. Lower the max bandwidth (bw_hz, e.g. "
             "400 -> 40) and re-run at the SAME scan_rate/e_step; compare "
             "ripple_ratio to confirm it dropped."
         )
-    return {"noise_ok": noise_ok, "per_channel": per_channel, "note": note}
+    params = getattr(result, "params", None) or {}
+    return {
+        "noise_ok": noise_ok,
+        "per_channel": per_channel,
+        "note": " ".join(filter(None, [note, mains_note(mains, params)])),
+        "mains_folding": mains["folding"],
+    }
 
 
 def build_technique_config(
@@ -945,7 +972,7 @@ def build_technique_config(
     Starts from ``technique_params(technique)`` and overlays the user
     args.  Unknown parameter keys are rejected with a message listing
     the allowed keys (the defaults plus ``optional_params(technique)``:
-    the CA ``acquisition_frac`` and ``samples_per_point``).  Wiring
+    ``acquisition_frac`` for CA and CV, ``samples_per_point`` for CA).  Wiring
     validation (electrode mode, RE/CE list, channel ranges) is delegated to
     ``TechniqueConfig.__post_init__``, which also checks the optional
     parameters; its ``ValueError`` is re-raised with a clean message.
@@ -1802,6 +1829,15 @@ class EngineAdapter:
             summary["noise_ok"] = nz["noise_ok"]
             summary["noise"] = nz["per_channel"]
             summary["noise_note"] = nz["note"]
+            if nz["mains_folding"] is not None:
+                summary["mains_folding"] = nz["mains_folding"]
+        # CV with a measuring share: what it comes to at this step and scan
+        # rate, so the agent can report the averaging that was used.
+        share = result.params.get(ACQUISITION_FRAC_KEY)
+        if result.technique == "cv" and share is not None:
+            summary["measuring_share"] = describe_cv_share(
+                result.params, share
+            )
         # CV / LSV: the current values themselves (extremes, a line fit),
         # so the agent can read how much current the sweep drew.
         if result.technique in _VOLTAMMETRY_TECHNIQUES:

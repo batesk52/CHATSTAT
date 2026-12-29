@@ -12,6 +12,11 @@ Each lesson follows this pattern:
 
 ## Lessons
 
+- **Date:** 2026-12-28
+  **Mistake:** The noise check called CVs clean that had a wave of 20 to 130 nA in them, plain to see on the plot. Its ripple index read 0.0.
+  **Root Cause:** The index takes a short running median off and looks at what is left, so it sees scatter from point to point only. 60 Hz sampled every 48 ms is a wave of 24 points and went into the "trend". The note did say that a clean reading is no guarantee, but the verdict field said "clean", and the field is what gets read.
+  **Rule:** For a known disturbance in sampled data, work out where sampling puts it from the real point time (not the nominal one) and look there. Try a noise check on saved files a person has called noisy, and at made-up frequencies in many files for false alarms, not on made-up curves only. When a check cannot see something, the verdict must say so, not only the note.
+
 - **Date:** 2026-12-23
   **Mistake:** The run after a cut-off fast read began with 107 points of the cut-off run (3,107 points instead of 3,000). `send_script` cleared the receive buffer once, 0.3 s after the abort command.
   **Root Cause:** The cut-off run had ended with the receive buffer full and the instrument held by flow control, with more lines waiting in it. Nothing reads after an abort, so the link stayed like that until the next start. A purge makes room, the instrument sends again, and what it held arrives after the purge. One purge after a fixed wait clears what has arrived, not what is still to come.

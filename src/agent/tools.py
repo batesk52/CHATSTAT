@@ -38,6 +38,7 @@ from src.agent.setup_wiring import (
     resolve_setup,
     setup_prop,
 )
+from src.techniques.mains import MAINS_FREQUENCIES, cv_mains_share
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
@@ -223,6 +224,83 @@ def _acquisition_frac_prop() -> dict[str, Any]:
     }
 
 
+#: ``run_cv`` argument that picks the measuring share for the mains. It is
+#: worked out here and never becomes a parameter of the run: the run, its
+#: files and a saved preset carry the share it gives.
+MAINS_ARG = "mains_hz"
+
+
+def _mains_prop() -> dict[str, Any]:
+    """Schema for the CV option that averages mains hum out."""
+    return {
+        "type": "integer",
+        "enum": sorted(MAINS_FREQUENCIES),
+        "description": (
+            "Average mains hum out: the mains frequency, 60 (North America) "
+            "or 50. The measuring share (acquisition_frac) is then set so "
+            "that every point is measured over a whole number of mains "
+            "cycles at this e_step and scan_rate, and comes back in "
+            "'params', with the cycles in 'measuring_share'. Left out, "
+            "nothing is sent and the instrument measures as before. Use it "
+            "when the user asks for a CV without hum or ripple, or to "
+            "repeat a CV whose 'mains' verdict is 'elevated'. The run is "
+            "refused when a point is too short for one whole cycle (23.3 ms "
+            "at 60 Hz, 28 ms at 50 Hz); the message says which e_step or "
+            "scan_rate would do. Every point is then measured for longer "
+            "and from earlier in its step than by default, so more of the "
+            "charging current is in it: compare peak currents, charges and "
+            "capacitances only between CVs with the same share. The "
+            "arithmetic rests on chronoamperometry reads (2026-12-27); the "
+            "effect on a CV has not been measured on the instrument yet."
+        ),
+    }
+
+
+def _cv_acquisition_frac_prop() -> dict[str, Any]:
+    """Schema for the acquisition fraction of a CV."""
+    return {
+        "type": "number",
+        "description": (
+            "Share of each potential step in which the instrument measures: "
+            "a number greater than 0 and less than 1 (MethodSCRIPT "
+            "set_acquisition_frac). Left out, the instrument uses its "
+            "default, 0.25. To remove mains hum give mains_hz instead, "
+            "which works the share out. Give the number itself only to "
+            "repeat a run with the share it reported, or when the user "
+            "names one; not together with mains_hz."
+        ),
+    }
+
+
+def _apply_mains_arg(args: dict[str, Any]) -> dict[str, Any]:
+    """Replace ``mains_hz`` by the measuring share it stands for.
+
+    Raises:
+        ValueError: If it is not one of the mains frequencies, comes with a
+            share, or no share can average that hum out at this step and
+            scan rate.
+    """
+    args = dict(args)
+    mains_hz = args.pop(MAINS_ARG, None)
+    if mains_hz is None:
+        return args
+    if isinstance(mains_hz, bool) or mains_hz not in MAINS_FREQUENCIES:
+        raise ValueError(
+            f"{MAINS_ARG} must be one of {sorted(MAINS_FREQUENCIES)}; got "
+            f"{mains_hz!r}. Nothing was run."
+        )
+    if args.get(ACQUISITION_FRAC_KEY) is not None:
+        raise ValueError(
+            f"Give {MAINS_ARG} or {ACQUISITION_FRAC_KEY}, not both: "
+            f"{MAINS_ARG} sets the share. Nothing was run."
+        )
+    try:
+        args[ACQUISITION_FRAC_KEY] = cv_mains_share(args, mains_hz).share
+    except ValueError as exc:
+        raise ValueError(f"{exc} Nothing was run.") from None
+    return args
+
+
 def _samples_per_point_prop() -> dict[str, Any]:
     """Schema for the CA samples averaged into one stored point."""
     return {
@@ -332,9 +410,18 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "clean acquisition settings before the full scan, run a quick "
                 "CV over a SMALL potential window (e.g. e_begin=-0.1, "
                 "e_vertex1=0.1, e_vertex2=-0.1) and read ripple_ratio; if "
-                "noise_ok is false (elevated ripple -- usually 50/60 Hz mains "
+                "it is high (0.02 or more -- usually 50/60 Hz mains "
                 "pickup), lower bw_hz (e.g. 400 -> 40) and re-run, driving "
-                "ripple_ratio down, then use that bandwidth for the full CV."
+                "ripple_ratio down, then use that bandwidth for the full CV. "
+                "MAINS HUM: a CV has only some 10 to 50 points a second, so "
+                "hum shows as a SLOW wave ('mains_folding' says at how many "
+                "Hz) that ripple_ratio cannot see. 'mains' in each channel's "
+                "noise block measures it there: verdict 'elevated' with "
+                "ripple_a, its half-height in amperes, makes noise_ok false. "
+                "Re-run with mains_hz=60 (or 50), which averages it out; "
+                "bw_hz only makes it smaller. 'hidden' and 'not_judged' mean "
+                "it could not be looked for, not that it is absent; a sweep "
+                "of fewer than about 45 points is not judged."
                 + _RUN_RULES
             ),
             "input_schema": _measurement_schema({
@@ -367,6 +454,8 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
+                MAINS_ARG: _mains_prop(),
+                ACQUISITION_FRAC_KEY: _cv_acquisition_frac_prop(),
             }),
         },
         {
@@ -839,6 +928,11 @@ def _make_measurement_handler(
         ):
             if option in args and args[option] is None:
                 del args[option]
+        if technique == "cv":
+            try:
+                args = _apply_mains_arg(args)
+            except ValueError as exc:
+                return {"ok": False, "technique": technique, "error": str(exc)}
         return await runner(
             args,
             channels=channels,

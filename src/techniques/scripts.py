@@ -217,19 +217,23 @@ def validate_range_mode(technique: str, params: Any) -> str:
     return mode
 
 
-#: The optional CA parameter that sets the acquisition fraction: the share
-#: of each ``meas_loop_ca`` interval in which the converter measures
-#: (``set_acquisition_frac``, MethodSCRIPT manual v1.10 section 14.16.1;
-#: EmStat Pico, MethodSCRIPT 1.3 and later). The key is not in
+#: The optional parameter of CA and CV that sets the acquisition fraction:
+#: the share of each iteration of the measurement loop in which the
+#: converter measures (``set_acquisition_frac``, MethodSCRIPT manual v1.10
+#: section 14.16.1; EmStat Pico, MethodSCRIPT 1.3 and later). The manual
+#: gives it for measurement loops in general and takes the iteration time
+#: from the arguments of the loop: ``t_interval`` for CA, the step over the
+#: scan rate for CV (``src/techniques/mains.py``). The key is not in
 #: ``_DEFAULTS``: left out, no line is written and the instrument keeps the
-#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one CA has
-#: always sent.
+#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one the
+#: technique has always sent.
 ACQUISITION_FRAC_KEY = "acquisition_frac"
 
 #: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
-#: shared by every low-speed technique, but only CA has a reason to change
-#: the fraction so far, and only CA has been run with it.
-ACQUISITION_FRAC_TECHNIQUES = ("ca",)
+#: shared by every low-speed technique, but only these two have a reason to
+#: change the fraction so far. CA has been run with it on the instrument;
+#: CV not yet (``docs/cv_mains_check.md``).
+ACQUISITION_FRAC_TECHNIQUES = ("ca", "cv")
 
 #: Decimal places kept when the fraction is written. The literal is an
 #: integer and an SI prefix (``250m`` in the manual's example). The manual
@@ -865,7 +869,7 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     default script stays byte for byte what has been run on the
     instrument.
 
-    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA only) adds one
+    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA and CV) adds one
     line, ``set_acquisition_frac {fraction}``, directly after
     ``set_pgstat_mode 2``: that command sets the fraction back to 0.25, so
     the line has to follow it (manual v1.10 section 14.16.1). Without the

@@ -111,10 +111,10 @@ def _config_from_step(
             f"'{SETUP_ARG}' (a setup name from device_status)."
         )
     args = dict(step.get("params") or {})
-    # An optional parameter (one with no default: the CA acquisition_frac
-    # and samples_per_point) is saved when it is given. The window's form
-    # has a field for every optional parameter, so a run started there
-    # from the saved preset or step uses it too
+    # An optional parameter (one with no default: acquisition_frac for CA
+    # and CV, samples_per_point for CA) is saved when it is given. The
+    # window's form has a field for every optional parameter, so a run
+    # started there from the saved preset or step uses it too
     # (tests/gui/test_ca_acquisition_frac_form.py checks that for every
     # technique). build_technique_config still refuses a wrong value, and
     # the key on a technique that does not take it.
@@ -529,11 +529,14 @@ def build_preset_tools(
                             "additionalProperties": True,
                             "description": (
                                 "Technique parameters to store (omitted keys "
-                                "fall back to defaults). A CA preset keeps "
-                                "acquisition_frac when it is given here; "
-                                "left out, the preset has none and its runs "
-                                "use the instrument's default. It keeps "
-                                "samples_per_point the same way (see "
+                                "fall back to defaults). A CA or CV preset keeps "
+                                "acquisition_frac when it is given here "
+                                "(for a CV, the value a run with mains_hz "
+                                "reported in its params; mains_hz itself is "
+                                "not saved); left out, the preset has none "
+                                "and its runs use the instrument's default. "
+                                "A CA preset keeps samples_per_point the "
+                                "same way (see "
                                 "run_ca; it is checked against the "
                                 "preset's t_interval); left out, its runs "
                                 "store every sample."
@@ -596,10 +599,10 @@ def build_preset_tools(
                                         "additionalProperties": True,
                                         "description": (
                                             "Technique parameters for this "
-                                            "step. A CA step keeps "
-                                            "acquisition_frac and "
-                                            "samples_per_point when they "
-                                            "are given here."
+                                            "step. A CA or CV step keeps "
+                                            "acquisition_frac, and a CA "
+                                            "step samples_per_point, when "
+                                            "given here."
                                         ),
                                     },
                                     "channels": _channels_schema,
