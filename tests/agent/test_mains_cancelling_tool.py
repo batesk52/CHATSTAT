@@ -94,14 +94,14 @@ def test_a_cv_runs_with_the_settings_that_cancel_it() -> None:
     assert cycles["60"] == pytest.approx(1, abs=1e-3)
 
 
-def test_a_share_can_be_given_as_a_number() -> None:
-    registry, _ = _registry()
-    result = _call(registry, "run_cv", {**_RUN, "acquisition_frac": 0.3})
+def test_the_share_is_no_setting_of_run_cv() -> None:
+    schema = _definition("run_cv")["input_schema"]
+    assert "acquisition_frac" not in schema["properties"]
 
-    assert result["params"]["acquisition_frac"] == 0.3
-    assert result["measuring_share"]["mains_cycles"]["60"] == pytest.approx(
-        0.777, abs=1e-3
-    )
+    for extra in ({}, {"mains_hz": 60}, {"mains_hz": 0}):
+        message = _refused({**_RUN, **extra, "acquisition_frac": 0.386})
+        assert "Unknown parameter(s) for technique 'cv'" in message
+        assert "give the run mains_hz" in message
 
 
 @pytest.mark.parametrize(
@@ -144,9 +144,6 @@ def test_another_frequency_is_refused(bad) -> None:
 
 
 def test_both_together_are_refused() -> None:
-    assert "Give mains_hz or acquisition_frac, not both" in _refused(
-        {**_RUN, "mains_hz": 60, "acquisition_frac": 0.3}
-    )
     assert "Give mains_hz or samples_per_point, not both" in _refused(
         {"channels": [1], "mains_hz": 60, "samples_per_point": 50}, "run_ca"
     )
@@ -204,7 +201,7 @@ def test_the_summary_reports_the_hum_and_where_it_shows() -> None:
     json.dumps(summary)
 
 
-def test_a_saved_cv_preset_and_sequence_keep_the_share(tmp_path) -> None:
+def test_a_cv_preset_or_sequence_with_a_share_is_refused(tmp_path) -> None:
     tools = _preset_tools()
     preset, sequence = tmp_path / "cv.mux16", tmp_path / "cv.mux16seq"
     step = {
@@ -221,11 +218,9 @@ def test_a_saved_cv_preset_and_sequence_keep_the_share(tmp_path) -> None:
         )
     )
 
-    assert saved["ok"] is True and saved_steps["ok"] is True
-    loaded = asyncio.run(tools["load_preset"]({"path": str(preset)}))
-    steps = asyncio.run(tools["load_sequence"]({"path": str(sequence)}))
-    assert '"acquisition_frac": 0.386' in json.dumps(loaded)
-    assert '"acquisition_frac": 0.386' in json.dumps(steps)
+    for answer, path in ((saved, preset), (saved_steps, sequence)):
+        assert answer["ok"] is False and not path.exists()
+        assert "Unknown parameter(s) for technique 'cv'" in json.dumps(answer)
 
 
 @pytest.mark.parametrize("share", [None, 0.386])

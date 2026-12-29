@@ -84,10 +84,10 @@ def test_the_note_follows_the_form(qapp) -> None:  # noqa: F811
     assert "mean of 25 fast samples" in switch.note()
     panel.set_technique("cv")
     panel.set_params({"e_step": 0.005, "scan_rate": 0.1})
-    assert "measured over 1 mains cycle (16.7 ms)" in switch.note()
-    panel.set_params({SHARE: 0.386})
-    assert "with the measuring share of 0.386 set below" in switch.note()
-    panel.set_params({SHARE: None, "e_step": 0.002})
+    assert "1 mains cycle: 16.7 of the 48.4 ms of its step" in switch.note()
+    panel.set_params({"scan_rate": 0.2})
+    assert "16.7 of the 24.2 ms of its step (measuring share 0.772" in switch.note()
+    panel.set_params({"e_step": 0.002, "scan_rate": 0.1})
     assert switch.note().startswith("Not cancelled for this run.")
     assert "E step 0.0027 V or more at 0.1 V/s" in switch.note()
     panel.set_technique("eis")
@@ -107,7 +107,8 @@ def test_start_runs_a_cv_without_hum_and_leaves_the_form(window) -> None:  # noq
     script = _script(config)
     assert "set_acquisition_frac 386m" in script
     assert "meas_loop_cv p c 0m 500m 0m 5m 100m" in script
-    assert _widget(window, SHARE).value() is None
+    assert SHARE not in window._tech_panel._param_widgets  # noqa: SLF001
+    assert SHARE not in window._tech_panel.get_params()  # noqa: SLF001
 
 
 def test_start_runs_a_ca_without_hum(window) -> None:  # noqa: F811

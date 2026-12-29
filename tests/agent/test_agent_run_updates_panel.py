@@ -310,7 +310,8 @@ def test_the_mains_switch_shows_what_the_agent_gave(
     assert get_mains_cancelling_hz() == before  # the person's saved choice
 
 
-def test_start_after_an_agent_run_repeats_its_settings(window) -> None:
+def test_start_after_an_agent_run_works_the_share_out_again(window) -> None:
+    """The form keeps no share, so another scan rate gets its own."""
     from src.techniques.mains_cancel import cancel_mains
 
     asked = {"e_step": 0.005, "scan_rate": 0.1, "cr": "2u"}
@@ -320,9 +321,12 @@ def test_start_after_an_agent_run_repeats_its_settings(window) -> None:
     _start_agent_run(window, config)
     panel = window._tech_panel  # noqa: SLF001
 
-    assert panel.get_params()["acquisition_frac"] == 0.386
-    assert "measuring share of 0.386 set below" in panel.mains_switch.note()
+    assert "acquisition_frac" not in panel.get_params()
     assert panel.mains_settings().params == config.params
+    panel.set_params({"scan_rate": 0.2})
+    assert panel.mains_settings().params["acquisition_frac"] == 0.772
+    panel.mains_switch.set_mains_hz(None)
+    assert panel.mains_settings() is None
 
 
 def test_a_range_the_panel_cannot_show_is_named(window) -> None:

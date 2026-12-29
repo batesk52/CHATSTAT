@@ -14,12 +14,11 @@ step blocks: seed it with :meth:`set_config`, read back via
 
 A form has one row for each default parameter of the technique
 (``scripts.technique_params``) and one for each optional parameter
-(``scripts.optional_params``: the measuring share of CA and CV and the CA
-samples per point). An optional row is a field that may be left empty.
-Empty, its key is absent from the parameters that are read back, so the
-script is unchanged. ``OPTIONAL_FIELDS`` says how each optional parameter is
-shown and checked; a new one needs an entry there and nothing else in the
-forms.
+(``scripts.optional_params``: the CA measuring share and the CA samples
+per point). An optional row is a field that may be left empty. Empty, its
+key is absent from the parameters that are read back, so the script is
+unchanged. ``OPTIONAL_FIELDS`` says how each optional parameter is shown
+and checked; a new one needs an entry there and nothing else in the forms.
 """
 
 from __future__ import annotations
@@ -136,32 +135,6 @@ PARAM_TOOLTIPS: dict[str, str] = {
         "</p></qt>"
     ),
 }
-
-# Help text of a parameter that means something else for one technique.
-TECHNIQUE_TOOLTIPS: dict[tuple[str, str], str] = {
-    ("cv", ACQUISITION_FRAC_KEY): (
-        "<qt><p>The share of each potential step in which the instrument "
-        "measures: a number greater than 0 and less than 1.</p>"
-        "<p>Empty sends nothing, and the instrument uses its default, "
-        "0.25.</p>"
-        "<p>To keep mains hum out, leave this empty and use Mains noise "
-        "cancelling above: it works the share out for the E step and scan "
-        "rate set here, so that every step is measured over whole mains "
-        "cycles.</p>"
-        "<p>With a larger share every point is measured from earlier in its "
-        "step, so more of the charging current can be in it. Compare peak "
-        "currents, charges and capacitances only between CVs with the same "
-        "share.</p></qt>"
-    ),
-}
-
-
-def param_tooltip(name: str, technique: str | None = None) -> str:
-    """Help text of a parameter on a technique's form (may be empty)."""
-    return TECHNIQUE_TOOLTIPS.get(
-        ((technique or "").lower(), name), PARAM_TOOLTIPS.get(name, "")
-    )
-
 
 # Grey text an optional field shows while it is empty.
 PARAM_PLACEHOLDERS: dict[str, str] = {
@@ -389,11 +362,12 @@ def form_rows(
     return rows
 
 
-def make_param_label(name: str, technique: str | None = None) -> QLabel:
+def make_param_label(name: str) -> QLabel:
     """Create the label of a parameter row (name, unit and help text)."""
     label_text, unit = PARAM_LABELS.get(name, (name, ""))
     label = QLabel(f"{label_text} ({unit})" if unit else label_text)
-    label.setToolTip(param_tooltip(name, technique))
+    if name in PARAM_TOOLTIPS:
+        label.setToolTip(PARAM_TOOLTIPS[name])
     return label
 
 
@@ -430,10 +404,9 @@ def _create_optional_widget(
                 params[other] = read_param_widget(other, others[other])
         return optional_param_problem(technique or "", params)
 
-    help_text = param_tooltip(name, technique)
     edit = OptionalNumberEdit(check=check, integer=field.integer)
-    edit.setToolTip(help_text)
     edit.setPlaceholderText(PARAM_PLACEHOLDERS.get(name, ""))
+    edit.setToolTip(PARAM_TOOLTIPS.get(name, ""))
     edit.set_value(default)
     edit.textChanged.connect(lambda: on_change())
     for other in field.reads:
@@ -627,9 +600,7 @@ class ParameterForm(QWidget):
             return
 
         for row, (name, value) in enumerate(rows):
-            self._grid.addWidget(
-                make_param_label(name, self._technique), row, 0
-            )
+            self._grid.addWidget(make_param_label(name), row, 0)
             widget = create_param_widget(
                 name,
                 value,

@@ -217,7 +217,7 @@ def validate_range_mode(technique: str, params: Any) -> str:
     return mode
 
 
-#: The optional parameter of CA and CV that sets the acquisition fraction:
+#: The parameter of CA and CV that sets the acquisition fraction:
 #: the share of each iteration of the measurement loop in which the
 #: converter measures (``set_acquisition_frac``, MethodSCRIPT manual v1.10
 #: section 14.16.1; EmStat Pico, MethodSCRIPT 1.3 and later). The manual
@@ -226,7 +226,8 @@ def validate_range_mode(technique: str, params: Any) -> str:
 #: scan rate for CV (``src/techniques/mains.py``). The key is not in
 #: ``_DEFAULTS``: left out, no line is written and the instrument keeps the
 #: 0.25 that ``set_pgstat_mode`` sets, so the script is the one the
-#: technique has always sent.
+#: technique has always sent. For CA a person or an agent may give it; for
+#: CV only mains noise cancelling sets it (:data:`_RUN_ONLY_PARAMS`).
 ACQUISITION_FRAC_KEY = "acquisition_frac"
 
 #: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
@@ -268,9 +269,18 @@ MIN_SAMPLE_INTERVAL_US = 2000
 #: The optional parameters, in the order the forms show them, each with
 #: the techniques that accept it.
 _OPTIONAL_PARAMS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (ACQUISITION_FRAC_KEY, ACQUISITION_FRAC_TECHNIQUES),
+    (ACQUISITION_FRAC_KEY, ("ca",)),
     (SAMPLES_PER_POINT_KEY, SAMPLES_PER_POINT_TECHNIQUES),
 )
+
+#: Parameters a run may carry that nobody is asked for. The share of a CV
+#: follows from the mains frequency, the step and the scan rate, so
+#: ``mains_cancel.cancel_mains`` works it out when a run starts. No form
+#: shows it, no preset keeps it and no tool takes it; the result and the
+#: files of the run name the value that was used.
+_RUN_ONLY_PARAMS: dict[str, tuple[str, ...]] = {
+    "cv": (ACQUISITION_FRAC_KEY,),
+}
 
 
 def optional_params(technique: str) -> tuple[str, ...]:
@@ -290,6 +300,26 @@ def optional_params(technique: str) -> tuple[str, ...]:
     """
     name = str(technique).lower()
     return tuple(key for key, offered in _OPTIONAL_PARAMS if name in offered)
+
+
+def run_only_params(technique: str) -> tuple[str, ...]:
+    """Parameter names only the application itself adds to a run."""
+    return _RUN_ONLY_PARAMS.get(str(technique).lower(), ())
+
+
+def refuse_run_only_params(technique: str, params: Any) -> None:
+    """Refuse a request or a preset that gives such a parameter itself.
+
+    Raises:
+        ValueError: Naming the parameter and what to use instead.
+    """
+    given = [name for name in run_only_params(technique) if name in params]
+    if given:
+        raise ValueError(
+            f"Unknown parameter(s) for technique {technique!r}: {given}. "
+            "Mains noise cancelling works that out when a run starts; to "
+            "keep mains hum out give the run mains_hz (60 or 50)."
+        )
 
 
 def validate_acquisition_frac(technique: str, params: Any) -> float | None:

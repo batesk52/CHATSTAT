@@ -1,8 +1,8 @@
 """A number field that may be left empty.
 
 The other number fields of the parameter form are spin boxes, and a spin
-box always holds a number. A parameter with no default (the measuring share
-of CA and CV, ``acquisition_frac``, and the CA samples per point,
+box always holds a number. A parameter with no default (the CA measuring
+share, ``acquisition_frac``, and the CA samples per point,
 ``samples_per_point``) needs a third state: "not set", which leaves the
 key out of the run's parameters so the script does not change. This field
 shows that state as an empty box.

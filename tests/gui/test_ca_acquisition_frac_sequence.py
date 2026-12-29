@@ -158,12 +158,6 @@ def _cv_step() -> SequenceStep:
     )
 
 
-def _swv_step() -> SequenceStep:
-    return SequenceStep.from_preset(
-        "swv", Preset(name="SWV", technique="swv", params={}, channels=[1])
-    )
-
-
 def _field(widget: SequenceStepWidget) -> OptionalNumberEdit:
     return widget._params._widgets[KEY]  # noqa: SLF001
 
@@ -248,7 +242,7 @@ def test_a_step_seeded_from_a_preset_takes_its_value(qapp) -> None:
 
 
 def test_a_step_of_another_technique_has_no_field(qapp) -> None:
-    widget = SequenceStepWidget(_swv_step())
+    widget = SequenceStepWidget(_cv_step())
 
     assert KEY not in widget._params._widgets  # noqa: SLF001
     assert KEY not in widget._params.get_params()  # noqa: SLF001
@@ -394,7 +388,7 @@ def test_a_wrong_value_from_a_file_is_shown_and_stops_the_run(
 def test_the_key_on_a_step_of_another_technique_is_still_refused(
     qapp, tmp_path, boxes
 ) -> None:
-    step = _swv_step()
+    step = _cv_step()
     step.params[KEY] = 0.373
     panel, engine = _panel(tmp_path, step)
 
@@ -403,20 +397,7 @@ def test_the_key_on_a_step_of_another_technique_is_still_refused(
     assert engine.started == []
     (message,) = boxes
     assert "Invalid Sequence" in message
-    assert "acquisition_frac is offered for ['ca', 'cv'] only" in message
-
-
-def test_the_share_of_a_cv_step_reaches_the_run(qapp, tmp_path, boxes) -> None:
-    panel, engine = _panel(tmp_path, _cv_step(), _cv_step())
-    _field(panel._step_widgets()[1]).setText("0.386")  # noqa: SLF001
-
-    panel._on_run()  # noqa: SLF001
-
-    assert boxes == []
-    (first,) = engine.started
-    assert KEY not in first.params
-    second = panel.build_sequence(name="scan").steps[1]
-    assert second.params[KEY] == 0.386
+    assert "Unknown parameter(s) for technique 'cv': ['acquisition_frac']" in message
 
 
 # ---------------------------------------------------------------------------

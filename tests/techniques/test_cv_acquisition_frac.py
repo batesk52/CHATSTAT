@@ -11,7 +11,12 @@ from __future__ import annotations
 import pytest
 
 from src.data.models import TechniqueConfig
-from src.techniques.scripts import generate, optional_params, technique_params
+from src.techniques.scripts import (
+    generate,
+    optional_params,
+    run_only_params,
+    technique_params,
+)
 
 # The CV script for one channel as it was before CV had the parameter, line
 # for line (channel 5, RE/CE 5, 0 to 1.2 V, 5 mV, 100 mV/s, two scans).
@@ -87,8 +92,9 @@ def test_one_line_holds_for_every_channel(channels, re_ce) -> None:
     assert [ln for ln in script if ln != "set_acquisition_frac 386m"] == plain
 
 
-def test_it_is_optional_and_has_no_default() -> None:
-    assert optional_params("cv") == ("acquisition_frac",)
+def test_only_the_application_sets_it_and_it_has_no_default() -> None:
+    assert optional_params("cv") == ()
+    assert run_only_params("cv") == ("acquisition_frac",)
     assert "acquisition_frac" not in technique_params("cv")
     config = TechniqueConfig("cv", dict(_PARAMS), [5])
     assert "acquisition_frac" not in config.params

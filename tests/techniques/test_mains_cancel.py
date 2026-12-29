@@ -114,9 +114,9 @@ def test_a_t_interval_without_whole_cycles_names_ones_that_do(
 @pytest.mark.parametrize(
     ("asked", "mains_hz", "share", "words"),
     [
-        ({"e_step": 0.005}, 60, 0.386, "1 mains cycle (16.7 ms)"),
-        ({"e_step": 0.005}, 50, 0.4632, "1 mains cycle (20.0 ms)"),
-        ({}, 60, 0.3657, "2 mains cycles (33.3 ms)"),
+        ({"e_step": 0.005}, 60, 0.386, "1 mains cycle: 16.7 of the 48.4 ms"),
+        ({"e_step": 0.005}, 50, 0.4632, "1 mains cycle: 20.0 of the 48.4 ms"),
+        ({}, 60, 0.3657, "2 mains cycles: 33.3 of the 102.1 ms"),
     ],
 )
 def test_a_cv_changes_nothing_but_the_measuring_share(
@@ -127,8 +127,8 @@ def test_a_cv_changes_nothing_but_the_measuring_share(
 
     assert settings.changed == {"acquisition_frac": share}
     assert settings.message == (
-        f"Each point is measured over {words} of its potential step. "
-        f"Measuring share {share:g} instead of 0.25; step and scan rate stay."
+        f"Each point is measured over {words} of its step (measuring share "
+        f"{share:g}, normally 0.25). Step and scan rate stay."
     )
     plain, script = generate("cv", full, [1]), generate("cv", settings.params, [1])
     assert [line for line in script if "acquisition_frac" not in line] == plain
@@ -189,13 +189,8 @@ def test_an_swv_frequency_far_off_is_never_changed() -> None:
     assert "It does at 15 Hz or 30 Hz." in settings.message
 
 
-@pytest.mark.parametrize(
-    ("technique", "wrong"),
-    [("ca", {"samples_per_point": 2}), ("cv", {"acquisition_frac": 0.2})],
-)
-def test_a_number_the_person_set_is_never_replaced(
-    technique: str, wrong: dict
-) -> None:
+def test_a_number_of_samples_the_person_set_is_never_replaced() -> None:
+    technique, wrong = "ca", {"samples_per_point": 2}
     good = cancel_mains(technique, {}, 60).params
     kept = cancel_mains(technique, good, 60)
     assert kept.state == CANCELS and kept.changed == {}

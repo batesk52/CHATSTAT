@@ -36,7 +36,7 @@ from src.techniques.scripts import generate  # noqa: E402
 # ---------------------------------------------------------------------------
 
 
-def test_run_ca_schema_offers_it_and_only_run_cv_does_too() -> None:
+def test_run_ca_schema_offers_it_and_no_other_tool_does() -> None:
     defs = {d["name"]: d for d in build_tool_defs()}
 
     schema = defs["run_ca"]["input_schema"]
@@ -45,7 +45,7 @@ def test_run_ca_schema_offers_it_and_only_run_cv_does_too() -> None:
     assert "acquisition_frac" not in schema.get("required", [])
     assert "acquisition_frac" in defs["run_ca"]["description"]
     for name, definition in defs.items():
-        if name not in ("run_ca", "run_cv"):
+        if name != "run_ca":
             properties = definition["input_schema"].get("properties", {})
             assert "acquisition_frac" not in properties, name
 
@@ -212,7 +212,7 @@ def test_run_ca_tool_refuses_a_wrong_value_and_runs_nothing(bad) -> None:
 def test_other_run_tools_refuse_the_parameter() -> None:
     registry, _ = _registry()
     result = _call(
-        registry, "run_swv", {"channels": [1], "acquisition_frac": 0.3333}
+        registry, "run_cv", {"channels": [1], "acquisition_frac": 0.3333}
     )
 
     assert result["ok"] is False
@@ -364,7 +364,7 @@ def test_save_sequence_refuses_a_wrong_value_and_names_the_step(
     assert not path.exists()
 
 
-@pytest.mark.parametrize("technique", ["lsv", "swv", "eis", "ca_alt_mux"])
+@pytest.mark.parametrize("technique", ["cv", "swv", "eis", "ca_alt_mux"])
 def test_save_tools_refuse_it_for_other_techniques(
     tmp_path, technique: str
 ) -> None:

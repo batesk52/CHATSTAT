@@ -51,6 +51,7 @@ from src.techniques.scripts import (
     EIS_RANGE_MODES,
     RANGE_MODES,
     SAMPLES_PER_POINT_KEY,
+    refuse_run_only_params,
     technique_params,
 )
 
@@ -244,9 +245,11 @@ MainsSwitchReader = Callable[[], Optional[int]]
 _MAINS_HOW = {
     "cv": (
         "The instrument then measures over a whole number of mains cycles in "
-        "every potential step. It sets acquisition_frac (0.386 at e_step "
-        "0.005, scan_rate 0.1 and 60 Hz) and leaves e_step, scan_rate and "
-        "the current range as asked. A point must last long enough for one "
+        "every potential step. How long that is follows from e_step, "
+        "scan_rate and the mains frequency, so there is nothing else to "
+        "set; e_step, scan_rate and the current range stay as asked, and "
+        "'measuring_share' in the result names the time that was used. A "
+        "point must last long enough for one "
         "cycle (23.3 ms at 60 Hz, 28 ms at 50 Hz). Every point is then "
         "measured for longer and from earlier in its step than by default, "
         "so more of the charging current can be in it: compare peak "
@@ -292,24 +295,7 @@ def _mains_prop(technique: str) -> dict[str, Any]:
 
 
 #: The parameter ``mains_hz`` sets, which a request may not give as well.
-_MAINS_SETS = {"cv": ACQUISITION_FRAC_KEY, "ca": SAMPLES_PER_POINT_KEY}
-
-
-def _cv_acquisition_frac_prop() -> dict[str, Any]:
-    """Schema for the acquisition fraction of a CV."""
-    return {
-        "type": "number",
-        "description": (
-            "Share of each potential step in which the instrument measures: "
-            "a number greater than 0 and less than 1 (MethodSCRIPT "
-            "set_acquisition_frac). Left out, the instrument uses its "
-            "default, 0.25. To remove mains hum give mains_hz instead, "
-            "which works the share out. Give the number itself only to "
-            "repeat a run with the share it reported (at the same e_step "
-            "and scan_rate), or when the user names one; not together with "
-            "mains_hz."
-        ),
-    }
+_MAINS_SETS = {"ca": SAMPLES_PER_POINT_KEY}
 
 
 def _apply_mains(
@@ -327,9 +313,11 @@ def _apply_mains(
 
     Raises:
         ValueError: If ``mains_hz`` is not a frequency offered, comes with
-            the parameter it sets, or no settings near the asked ones work.
+            the parameter it sets, or no settings near the asked ones work;
+            or if the request gives a parameter only the run may have.
     """
     args = dict(args)
+    refuse_run_only_params(technique, args)
     asked = args.pop(MAINS_ARG, None)
     if asked is None:
         mains_hz = switch
@@ -521,7 +509,6 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
                 MAINS_ARG: _mains_prop("cv"),
-                ACQUISITION_FRAC_KEY: _cv_acquisition_frac_prop(),
             }),
         },
         {

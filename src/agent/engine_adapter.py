@@ -76,6 +76,7 @@ from src.techniques.scripts import (
     next_larger_current_range,
     next_larger_eis_range,
     optional_params,
+    run_only_params,
     supported_techniques,
     technique_params,
 )
@@ -972,7 +973,9 @@ def build_technique_config(
     Starts from ``technique_params(technique)`` and overlays the user
     args.  Unknown parameter keys are rejected with a message listing
     the allowed keys (the defaults plus ``optional_params(technique)``:
-    ``acquisition_frac`` for CA and CV, ``samples_per_point`` for CA).  Wiring
+    ``acquisition_frac`` and ``samples_per_point`` for CA).  What the
+    application adds to a run itself (``run_only_params``) passes too; the
+    tools refuse it in a request.  Wiring
     validation (electrode mode, RE/CE list, channel ranges) is delegated to
     ``TechniqueConfig.__post_init__``, which also checks the optional
     parameters; its ``ValueError`` is re-raised with a clean message.
@@ -1012,7 +1015,9 @@ def build_technique_config(
     # Optional parameters have no default: given, they are part of the
     # run; left out, they are not in the parameter set at all.
     allowed = set(defaults) | set(optional_params(technique))
-    unknown = sorted(set(merged_args) - allowed)
+    unknown = sorted(
+        set(merged_args) - allowed - set(run_only_params(technique))
+    )
     if unknown:
         raise ValueError(
             f"Unknown parameter(s) for technique {technique!r}: "

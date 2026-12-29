@@ -10,7 +10,7 @@ A bench check of a few minutes. CA with 50 samples at 0.1 s has run on the instr
 
 ## CV: whole mains cycles in every step
 
-At 5 mV and 100 mV/s a point comes every 48.4 ms, and 60 Hz shows as a slow wave at 2.05 Hz, one crest every 49 mV. With the switch on, the instrument measures one whole cycle, 16.7 ms, in every step (**Measuring share** 0.386), and the wave should be gone. Step, scan rate and ranging stay as they are.
+At 5 mV and 100 mV/s a point comes every 48.4 ms, and 60 Hz shows as a slow wave at 2.05 Hz, one crest every 49 mV. With the switch on, the instrument measures one whole cycle, 16.7 of the 48.4 ms, in every step, and the wave should be gone. Step, scan rate and ranging stay as they are.
 
 Four CVs, one after the other: 0 to 0.5 and back to 0 V, **E step** 0.005 V, **Scan rate** 0.1 V/s, 1 scan, range 2 uA, bandwidth 400 Hz. Switch off for runs 1 and 3, 60 Hz for runs 2 and 4. Through the agent:
 

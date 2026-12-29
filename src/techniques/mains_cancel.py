@@ -33,11 +33,9 @@ from typing import Any, Mapping, Optional
 from src.techniques.mains import (
     MAINS_FREQUENCIES,
     REMOVED,
-    covers_whole_cycles,
     cv_mains_share,
     cv_point_interval,
     hum_left_in_mean,
-    mains_cycles,
     positive_number,
 )
 from src.techniques.scripts import (
@@ -45,7 +43,6 @@ from src.techniques.scripts import (
     MIN_SAMPLE_INTERVAL_US,
     SAMPLES_PER_POINT_KEY,
     technique_params,
-    validate_acquisition_frac,
     validate_samples_per_point,
 )
 
@@ -152,24 +149,13 @@ def _cancel_ca(
 def _cancel_cv(
     full: Mapping[str, Any], mains_hz: int
 ) -> tuple[dict[str, Any], str]:
-    own = validate_acquisition_frac("cv", dict(full))
-    if own is not None:
-        cycles = mains_cycles(own, cv_point_interval(full), mains_hz)
-        if not covers_whole_cycles(cycles):
-            raise ValueError(
-                f"Measuring share is set to {own:g}, which covers "
-                f"{cycles:.2f} cycles of {mains_hz} Hz, not a whole number. "
-                "Empty that field and the share is picked for you."
-            )
-        return {}, (
-            f"Each point is measured over {_cycles(round(cycles))}, with the "
-            f"measuring share of {own:g} set below."
-        )
     fit = cv_mains_share(full, mains_hz)
+    step_ms = cv_point_interval(full) * 1e3
     return {ACQUISITION_FRAC_KEY: fit.share}, (
-        f"Each point is measured over {_cycles(fit.cycles)} "
-        f"({fit.averaging_s * 1e3:.1f} ms) of its potential step. Measuring "
-        f"share {fit.share:g} instead of 0.25; step and scan rate stay."
+        f"Each point is measured over {_cycles(fit.cycles)}: "
+        f"{fit.averaging_s * 1e3:.1f} of the {step_ms:.1f} ms of its step "
+        f"(measuring share {fit.share:g}, normally 0.25). Step and scan rate "
+        "stay."
     )
 
 

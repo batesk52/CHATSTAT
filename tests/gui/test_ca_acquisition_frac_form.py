@@ -151,7 +151,7 @@ def test_ca_form_has_one_empty_field_for_it(qapp, make) -> None:
 
 
 @pytest.mark.parametrize(
-    "technique", sorted(set(_TECHNIQUE_REGISTRY) - {"ca", "cv"})
+    "technique", sorted(set(_TECHNIQUE_REGISTRY) - {"ca"})
 )
 def test_no_other_form_has_the_field(qapp, technique: str) -> None:
     form = ParameterForm()
@@ -162,7 +162,7 @@ def test_no_other_form_has_the_field(qapp, technique: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "technique", [t for t in supported_techniques() if t not in ("ca", "cv")]
+    "technique", [t for t in supported_techniques() if t != "ca"]
 )
 def test_no_other_technique_of_the_panel_has_the_field(
     qapp, technique: str
