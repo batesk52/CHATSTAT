@@ -74,7 +74,7 @@ def test_the_cv_description_says_what_a_caller_needs_to_know() -> None:
     assert "not that it is absent" in text
     assert "charging current" in mains["description"]
     assert "only between CVs with the same share" in mains["description"]
-    assert "a CV itself has not run with it yet" in mains["description"]
+    assert "46 nA of hum to under 1 nA" in mains["description"]
     assert "mains_hz" not in _definition("run_eis")["input_schema"]["properties"]
 
 

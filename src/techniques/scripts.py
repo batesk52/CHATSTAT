@@ -231,8 +231,7 @@ ACQUISITION_FRAC_KEY = "acquisition_frac"
 
 #: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
 #: shared by every low-speed technique, but only these two have a reason to
-#: change the fraction so far. CA has been run with it on the instrument,
-#: also as fast as a CV takes its points; a CV itself not yet
+#: change the fraction so far. Both have been run with it on the instrument
 #: (``docs/mains_check.md``).
 ACQUISITION_FRAC_TECHNIQUES = ("ca", "cv")
 

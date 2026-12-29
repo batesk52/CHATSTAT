@@ -74,7 +74,7 @@ def test_the_description_says_what_a_caller_needs_to_know() -> None:
     # What is shown, and what is not.
     assert "On a dry strip" in text
     assert "in buffer at t_interval 0.04835, 0.386 left 1 nA" in text
-    assert "not been measured at other intervals or with 50 Hz mains" in text
+    assert "not been measured with 50 Hz mains" in text
     json.dumps(defs["run_ca"])
 
 

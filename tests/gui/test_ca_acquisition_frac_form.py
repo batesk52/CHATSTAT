@@ -212,7 +212,7 @@ def test_the_help_text_carries_the_measured_facts(qapp) -> None:
     assert "0.1866 gives one" in text
     assert "Mains hum averages out" in text
     # What was not measured.
-    assert "Not measured: 50 Hz mains, and intervals other than 0.1 s" in text
+    assert "Not measured: 50 Hz mains, and intervals outside 0.024 to" in text
     # The same figures as the run_ca tool description.
     from src.agent.tools import build_tool_defs
 

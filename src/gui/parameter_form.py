@@ -113,8 +113,8 @@ PARAM_TOOLTIPS: dict[str, str] = {
         "gives two whole mains cycles and 0.1866 gives one.</p>"
         "<p>A large share can make the instrument miss its sample "
         "times.</p>"
-        "<p>Not measured: 50 Hz mains, and intervals other than 0.1 s and "
-        "0.048 s.</p></qt>"
+        "<p>Not measured: 50 Hz mains, and intervals outside 0.024 to "
+        "0.1 s.</p></qt>"
     ),
     SAMPLES_PER_POINT_KEY: (
         "<qt><p>A whole number from 2 up: the instrument takes this many "

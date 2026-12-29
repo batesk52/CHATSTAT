@@ -47,8 +47,8 @@ CV_POTENTIAL_STEP_V = 0.53724e-3
 #: Found with chronoamperometry on an EmStat Pico: 0.893 at intervals of
 #: 0.099 and 0.1 s (twelve shares), and 0.886 at 48.35 ms, the time of a CV
 #: point at 5 mV and 100 mV/s (five shares; there the share worked out from
-#: 0.893 left 1 nA of hum where the default left 46 nA). Not measured in a
-#: CV itself yet: ``docs/mains_check.md`` is the bench check.
+#: 0.893 left 1 nA of hum where the default left 46 nA). CVs with a point
+#: every 24 to 97 ms kept under 1 nA of hum with it.
 REAL_ACQUISITION_SHARE = 0.893
 
 #: The share the instrument uses when none is given.

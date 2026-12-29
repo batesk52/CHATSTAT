@@ -1,6 +1,6 @@
 # Hardware check: Mains noise cancelling
 
-A bench check of a few minutes. CA with 50 samples at 0.1 s has run on the instrument, and so has the SWV check below, once, with 60 Hz mains. The CV check has not run with the settings the switch now uses.
+A bench check of a few minutes. CA with 50 samples at 0.1 s has run on the instrument, and so have the CV and SWV checks below, with 60 Hz mains. The alternating CA and 50 Hz mains have not.
 
 ## Setup
 
@@ -23,6 +23,17 @@ Four CVs, one after the other: 0 to 0.5 and back to 0 V, **E step** 0.005 V, **S
 - [ ] No run overloads, and the points are as many as in runs 1 and 3.
 
 The share makes the instrument measure from earlier in each step. If the flat parts of runs 2 and 4 are higher, that is charging current, and the difference says how much this matters for the cell.
+
+Results of 2026-12-29 (plain buffer, 60 Hz mains, laptop charger connected). Hum is the half-height of the wave; ripple is what a smooth line leaves between 0.05 and 0.34 V, peak to peak, of any spacing:
+
+| Scan rate, step | Hum, off | Hum, 60 Hz | Ripple, off | Ripple, 60 Hz |
+| --- | --- | --- | --- | --- |
+| 50 mV/s, 5 mV | 12 nA | 0.4 nA | 35 nA | 2 nA |
+| 100 mV/s, 5 mV | 27 to 32 nA | 0.6 to 0.8 nA | 79 nA | 4 nA |
+| 200 mV/s, 5 mV | 46 nA | 0.5 nA | 142 nA | 17 nA |
+| 400 mV/s, 10 mV | 31 nA | 0.5 nA | 120 nA | 9 nA, 32 nA where the current range changed |
+
+No late and no overloaded point. With the switch on the distance between the two sweeps was larger by 6% at 50 mV/s, 1% (single scans) and 9% (six scans) at 100 mV/s, 13% at 200 mV/s and 16% at 400 mV/s, most likely charging current. One point of 7,020 taken with the switch on was far off its neighbours (276 nA in place of about 667); it did not come back.
 
 Averaging many small, fast steps was tried first and does not work for a CV: the hum went, but a ripple of 22 to 49 nA every 34 mV came in its place.
 
