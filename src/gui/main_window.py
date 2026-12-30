@@ -577,13 +577,15 @@ class MainWindow(QMainWindow):
         and the field keeps its old value. An optional field (the CA
         measuring share, the samples per point) shows the run's value
         and is emptied when the run has none, so it never shows a setting
-        the run did not use. The electrode table shows the run's working
-        electrodes and their RE/CE, so **Start** then measures the same
-        cell and not the one the person picked before. The mains switch
-        shows the frequency the agent gave; it counts for the next runs,
-        as the form does, and the person's saved choice comes back at the
-        next start of the application. Display only: a failure is logged
-        and never affects the run.
+        the run did not use. What mains noise cancelling worked out for the
+        run is not shown: the form shows what the agent asked for, and the
+        switch works the rest out again at **Start**. The electrode table
+        shows the run's working electrodes and their RE/CE, so **Start**
+        then measures the same cell and not the one the person picked
+        before. The mains switch shows the frequency the agent gave; it
+        counts for the next runs, as the form does, and the person's saved
+        choice comes back at the next start of the application. Display
+        only: a failure is logged and never affects the run.
         """
         config = self._pending_agent_config
         if config is None:
@@ -609,9 +611,10 @@ class MainWindow(QMainWindow):
                     started,
                 )
                 return
-            skipped = self._tech_panel.set_params(
-                config.params, complete=True
-            )
+            params = config.params
+            if config.asked_params is not None:
+                params = config.asked_params
+            skipped = self._tech_panel.set_params(params, complete=True)
             self._tech_panel.clear_preset_selection()
             self._wiring_panel.set_pairs(
                 config.channels, config.re_ce_channels
@@ -622,7 +625,7 @@ class MainWindow(QMainWindow):
                 self._mains_hz = switch.mains_hz()
             if skipped:
                 shown = ", ".join(
-                    f"{name}={config.params[name]}" for name in skipped
+                    f"{name}={params[name]}" for name in skipped
                 )
                 self.statusBar().showMessage(
                     f"Measurement started: {started.upper()} (agent). "
@@ -713,6 +716,8 @@ class MainWindow(QMainWindow):
         # position it uses.
         self._wiring_panel = ElectrodeWiringPanel()
         layout.addWidget(self._wiring_panel)
+        self._wiring_panel.pairs_changed.connect(self._on_channel_count)
+        self._on_channel_count(*self._wiring_panel.selected_pairs())
 
         self._meas_panel = MeasurementControlPanel()
         layout.addWidget(self._meas_panel)
@@ -1507,6 +1512,11 @@ class MainWindow(QMainWindow):
         # An agent can take the instrument or disconnect it while the
         # question is open. (start_measurement refuses a busy engine.)
         return not self._start_refused()
+
+    @pyqtSlot(list, list)
+    def _on_channel_count(self, channels: list, _re_ce: list) -> None:
+        """Tell the mains switch how many channels a run measures."""
+        self._tech_panel.mains_switch.set_channel_count(len(channels))
 
     @pyqtSlot(int)
     def _on_mains_switch(self, mains_hz: int) -> None:

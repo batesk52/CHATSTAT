@@ -16,6 +16,7 @@ from src.agent.mock_engine import MockConnection, MockMeasurementEngine
 from src.agent.tools import build_registry, build_tool_defs
 from src.data.exporters import CSVExporter, PsSessionExporter
 from src.data.models import MeasurementResult
+from src.techniques.scripts import technique_params
 from tests.agent.test_ca_acquisition_frac_tool import (
     _call,
     _preset_tools,
@@ -54,7 +55,7 @@ def _definition(tool: str) -> dict:
     return {d["name"]: d for d in build_tool_defs()}[tool]
 
 
-@pytest.mark.parametrize("tool", ["run_cv", "run_ca", "run_swv"])
+@pytest.mark.parametrize("tool", ["run_cv", "run_ca", "run_swv", "run_dpv"])
 def test_the_schema_offers_it_and_does_not_require_it(tool: str) -> None:
     schema = _definition(tool)["input_schema"]
     text = schema["properties"]["mains_hz"]["description"]
@@ -63,6 +64,8 @@ def test_the_schema_offers_it_and_does_not_require_it(tool: str) -> None:
     assert "mains_hz" not in schema.get("required", [])
     assert "always tell the user" in text
     assert "The switch in the window then shows" in text
+    assert "stays there for every later run" in text
+    assert "That holds for 0 too" in text
     json.dumps(schema)
 
 
@@ -132,8 +135,15 @@ def test_without_it_nothing_is_set(extra: dict) -> None:
 
     assert result["ok"] is True, result
     assert "acquisition_frac" not in result["params"]
-    assert "mains_cancelling" not in result
     assert "measuring_share" not in result
+    # Asked for with 0 there is nothing to add; left out, the switch is off.
+    if extra.get("mains_hz") == 0:
+        assert "mains_cancelling" not in result
+    else:
+        off = result["mains_cancelling"]
+        assert off["cancelled"] is False and off["mains_hz"] == 0
+        assert off["set_by"] == "the window's switch" and off["changed"] == {}
+        assert "is off" in off["note"]
 
 
 @pytest.mark.parametrize("bad", [55, -60, 120, True, "60", 60.5], ids=repr)
@@ -258,3 +268,66 @@ def test_the_window_is_told_what_the_request_gave(extra: dict, told) -> None:
 
     assert result["ok"] is True, result
     assert [config.mains_hz for config in seen] == [told]
+
+
+def test_an_eis_says_nothing_about_a_switch_it_does_not_use() -> None:
+    for switch in (None, 60):
+        result = _call(_with_switch(switch), "run_eis", {"channels": [1]})
+        assert result["ok"] is True, result
+        assert "mains_cancelling" not in result
+
+
+def test_a_ca_with_its_own_share_gets_no_fast_samples() -> None:
+    asked = {"channels": [1], "t_run": 1.0, "acquisition_frac": 0.373}
+
+    for registry, extra in (
+        (_with_switch(60), {}), (_registry()[0], {"mains_hz": 60})
+    ):
+        result = _call(registry, "run_ca", {**asked, **extra})
+        assert result["ok"] is True, result
+        assert result["params"]["acquisition_frac"] == 0.373
+        assert "samples_per_point" not in result["params"]
+        done = result["mains_cancelling"]
+        assert done["cancelled"] is True and done["changed"] == {}
+
+    other = {**asked, "acquisition_frac": 0.9}
+    result = _call(_with_switch(60), "run_ca", other)
+    assert result["ok"] is True, result
+    assert "samples_per_point" not in result["params"]
+    assert result["mains_cancelling"]["cancelled"] is False
+    message = _refused({**other, "mains_hz": 60}, "run_ca")
+    assert "acquisition_frac of 0.9" in message and "Nothing was run" in message
+
+
+def test_a_ca_between_two_microseconds_runs_as_asked() -> None:
+    asked = {"channels": [1], "t_run": 1.0, "t_interval": 0.0333333}
+    result = _call(_with_switch(60), "run_ca", asked)
+
+    assert result["ok"] is True, result
+    assert "samples_per_point" not in result["params"]
+    assert "Use 0.033333 s." in result["mains_cancelling"]["note"]
+    assert "Use 0.033333 s." in _refused({**asked, "mains_hz": 60}, "run_ca")
+
+
+def test_the_run_carries_what_was_asked_beside_what_ran() -> None:
+    _registry()  # the application and the bridge
+    connection = MockConnection()
+    connection.connect("MOCK1")
+    seen: list = []
+    registry = build_registry(
+        EngineAdapter(
+            MockMeasurementEngine(), connection, on_agent_run_started=seen.append
+        ),
+        mains_switch=lambda: 60,
+    )
+    asked = {"t_run": 1.0, "t_interval": 0.1, "bw_hz": 40}
+
+    result = _call(registry, "run_ca", {"channels": [1], **asked})
+    _call(registry, "run_ca", {"channels": [1], **asked, "mains_hz": 0})
+
+    ran, plain = seen
+    changed = {"samples_per_point": 50, "bw_hz": 400}
+    assert ran.asked_params == {**technique_params("ca"), **asked}
+    assert ran.params == {**ran.asked_params, **changed}
+    assert result["params"].items() >= changed.items()  # and so do the files
+    assert plain.asked_params is None and plain.params["bw_hz"] == 40

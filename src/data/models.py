@@ -156,6 +156,9 @@ class TechniqueConfig:
         mains_hz: The mains frequency an agent asked to cancel for this
             run (0: none), so the window's switch can show it. ``None``
             when it did not say. The run itself is set by ``params``.
+        asked_params: The parameters an agent asked for, when mains noise
+            cancelling changed some of them for this run, so the window's
+            form can show those. ``None`` when ``params`` are what was asked.
     """
 
     technique: str
@@ -166,6 +169,7 @@ class TechniqueConfig:
     re_ce_channels: list[int] = field(default_factory=list)
     electrode_config_mode: str = "external"
     mains_hz: Optional[int] = None
+    asked_params: Optional[dict[str, Any]] = None
 
     def __post_init__(self) -> None:
         """Normalise technique + mode and populate / validate RE/CE.

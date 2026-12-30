@@ -35,6 +35,8 @@ def qapp():
 
 @pytest.fixture
 def window(qapp):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+
     from src.gui.main_window import MainWindow
 
     win = MainWindow()
@@ -42,6 +44,10 @@ def window(qapp):
         yield win
     finally:
         win.close()
+        # Delete it now. Left to the garbage collector, its plots can go in
+        # the middle of a later test's event loop, which crashes Python.
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture
@@ -327,6 +333,41 @@ def test_start_after_an_agent_run_works_the_share_out_again(window) -> None:
     assert panel.mains_settings().params["acquisition_frac"] == 0.772
     panel.mains_switch.set_mains_hz(None)
     assert panel.mains_settings() is None
+
+
+def test_a_ca_form_shows_what_the_agent_asked_for(window) -> None:
+    """Not the samples and the bandwidth the switch worked out for it."""
+    from src.techniques.mains_cancel import cancel_mains
+    from src.techniques.scripts import technique_params
+
+    asked = {
+        **technique_params("ca"),
+        "t_interval": 0.1, "t_run": 20.0, "e_dc": 0.35, "cr": "2u", "bw_hz": 40,
+    }
+    ran = cancel_mains("ca", asked, 60).params
+    config = build_technique_config("ca", {**ran, **_ON_5})
+    config.mains_hz, config.asked_params = 60, asked
+    _start_agent_run(window, config)
+    panel = window._tech_panel  # noqa: SLF001
+
+    assert ran["samples_per_point"] == 50 and ran["bw_hz"] == 400
+    assert panel.get_params() == asked
+    assert window._wiring_panel.selected_pairs() == ([5], [5])  # noqa: SLF001
+    # Start repeats the run, and another interval gets its own number.
+    assert panel.mains_settings().params == config.params
+    panel.set_params({"t_interval": 0.05})
+    assert panel.mains_settings().params["samples_per_point"] == 25
+    panel.mains_switch.set_mains_hz(None)
+    assert panel.mains_settings() is None
+    assert "samples_per_point" not in panel.get_params()
+
+
+def test_samples_the_agent_asked_for_itself_still_show(window) -> None:
+    config = build_technique_config("ca", {"samples_per_point": 10, **_ON_5})
+    _start_agent_run(window, config)
+
+    params = window._tech_panel.get_params()  # noqa: SLF001
+    assert params["samples_per_point"] == 10
 
 
 def test_a_range_the_panel_cannot_show_is_named(window) -> None:

@@ -72,6 +72,7 @@ from src.techniques.mains import describe_cv_share
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
+    SAMPLES_PER_POINT_KEY,
     at_top_of_suggested_ranges,
     next_larger_current_range,
     next_larger_eis_range,
@@ -106,6 +107,10 @@ _EIS_TECHNIQUES = ("eis", "geis")
 # (below) that the model must not over-read, and -- from the quality pass --
 # a per-channel under-range assessment on the mode-2 ladder.
 _SWV_TECHNIQUES = ("swv",)
+
+# Pulse sweeps: one net current per step, with the same check for a railed
+# peak on the mode-2 ladder.
+_PULSE_TECHNIQUES = (*_SWV_TECHNIQUES, "dpv")
 
 # Sweeps whose result carries per-channel current values (cv_currents).
 _VOLTAMMETRY_TECHNIQUES = ("cv", "lsv")
@@ -657,7 +662,8 @@ def swv_quality(
     rerange_exhausted = False
     if quality_ok:
         note = (
-            "SWV acquisition looks clean on all measured channels (no "
+            f"{str(result.technique).upper()} acquisition looks clean on "
+            "all measured channels (no "
             "railed or NaN samples). Export the session and call "
             "analyze_swv to read the peak."
         )
@@ -686,7 +692,7 @@ def swv_quality(
                 note = (
                     f"Channel(s) {flagged} railed at current range "
                     f"{used_cr!r}, which is not a valid mode-2 range "
-                    "(SWV runs low-speed mode 2, not the EIS mode-3 "
+                    "(SWV and DPV run low-speed mode 2, not the EIS mode-3 "
                     f"ladder). Re-run at a valid range such as "
                     f"{suggested_cr}."
                 )
@@ -930,6 +936,7 @@ def cv_noise(
         c for c, q in per_channel.items() if q["verdict"] == "insufficient_data"
     ]
     noise_ok = not flagged
+    params = getattr(result, "params", None) or {}
     if noise_ok:
         # Say only what was judged: a channel with too few points is
         # neither clean nor noisy.
@@ -949,6 +956,14 @@ def cv_noise(
         note = " ".join(parts) or "No channel returned data to judge."
     elif not scattered:
         note = ""
+    elif samples := params.get(SAMPLES_PER_POINT_KEY):
+        note = (
+            f"Channel(s) {scattered} show an elevated ripple index. Every "
+            f"point is already the mean of {samples} fast samples, which "
+            "averages mains hum out when they cover whole mains cycles; a "
+            "lower bw_hz does not help. Look at the current range, the "
+            "connection and the cell."
+        )
     else:
         note = (
             f"Channel(s) {scattered} show an elevated ripple index — usually "
@@ -956,7 +971,6 @@ def cv_noise(
             "400 -> 40) and re-run at the SAME scan_rate/e_step; compare "
             "ripple_ratio to confirm it dropped."
         )
-    params = getattr(result, "params", None) or {}
     return {
         "noise_ok": noise_ok,
         "per_channel": per_channel,
@@ -1263,6 +1277,7 @@ class EngineAdapter:
         re_ce_channels: Optional[list[int]] = None,
         timeout: Optional[float] = None,
         mains_hz: Optional[int] = None,
+        asked_params: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Run one measurement to completion and return a summary.
 
@@ -1284,6 +1299,8 @@ class EngineAdapter:
             mains_hz: The mains frequency the request asked to cancel, for
                 the window's switch to show. *params* already carry the
                 settings that do it.
+            asked_params: The parameters of the request, for the window's
+                form to show, when cancelling changed some of them.
 
         Returns:
             On success a compact summary dict (``ok=True``, technique,
@@ -1314,6 +1331,10 @@ class EngineAdapter:
         except ValueError as exc:
             return self._error(technique, str(exc))
         config.mains_hz = mains_hz
+        if asked_params is not None:
+            config.asked_params = {
+                **technique_params(technique), **asked_params
+            }
 
         # Operator limits: the whole request (defaults included) is checked
         # before any script exists. An over-limit request is refused, never
@@ -1520,6 +1541,16 @@ class EngineAdapter:
         accounted for by role instead of being collapsed to net current.
         """
         return await self.run_technique("swv", params, **kwargs)
+
+    async def run_dpv(
+        self, params: Optional[dict[str, Any]] = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Run a differential pulse voltammetry measurement.
+
+        See ``run_technique``. The result carries the same quality block as
+        SWV: a railed peak is what matters in both.
+        """
+        return await self.run_technique("dpv", params, **kwargs)
 
     async def run_cp(
         self, params: Optional[dict[str, Any]] = None, **kwargs: Any
@@ -1821,7 +1852,7 @@ class EngineAdapter:
         # the four declared output variables by role -- so the model reports
         # net current as net current and the deferred E-AB layer (Req 15b)
         # sees an explicit contract rather than a guess.
-        elif result.technique in _SWV_TECHNIQUES:
+        elif result.technique in _PULSE_TECHNIQUES:
             used_cr = str(result.params.get("cr", _SWV_FALLBACK_CR))
             q = swv_quality(result, list(config.channels), used_cr)
             summary["quality_ok"] = q["quality_ok"]
@@ -1830,7 +1861,8 @@ class EngineAdapter:
             summary["rerange_exhausted"] = q["rerange_exhausted"]
             if q["suggested_cr"] is not None:
                 summary["suggested_cr"] = q["suggested_cr"]
-            summary["swv_output_vars"] = swv_output_vars(result)
+            if result.technique in _SWV_TECHNIQUES:
+                summary["swv_output_vars"] = swv_output_vars(result)
         # Current-vs-time techniques (CV, CA, …): attach a per-channel ripple
         # block so the agent can scope settings against mains/bandwidth noise
         # (run a quick windowed CV, read ripple_ratio, lower bw_hz, re-run).

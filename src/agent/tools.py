@@ -40,6 +40,7 @@ from src.agent.setup_wiring import (
 )
 from src.techniques.mains import MAINS_FREQUENCIES
 from src.techniques.mains_cancel import (
+    CANCEL_TECHNIQUES,
     CANCELS,
     NOT_POSSIBLE,
     NOT_USED,
@@ -85,7 +86,7 @@ ToolHandler = Callable[[dict[str, Any]], Union[Any, Awaitable[Any]]]
 #: returns a hand-written list, and ``build_registry`` looks up
 #: ``defs[f"run_{technique}"]``, so a name without a matching tool def raises
 #: ``KeyError`` at registry-build time.
-MEASUREMENT_TECHNIQUES = ("cv", "ca", "swv", "eis")
+MEASUREMENT_TECHNIQUES = ("cv", "ca", "swv", "dpv", "eis")
 
 
 # ---------------------------------------------------------------------------
@@ -228,8 +229,9 @@ def _acquisition_frac_prop() -> dict[str, Any]:
             "large share leaves less time for the rest of each "
             "interval and can make the instrument miss its sample times: "
             "after a run with this set, look in range_status for points "
-            "with the status timing_not_met. Set it only when the user "
-            "asks."
+            "with the status timing_not_met. Given without "
+            "samples_per_point, it is kept as it is: mains noise cancelling "
+            "then adds no fast samples. Set it only when the user asks."
         ),
     }
 
@@ -261,7 +263,9 @@ _MAINS_HOW = {
     "ca": (
         "Every stored point is then the mean of many fast samples over a "
         "whole number of mains cycles. It sets samples_per_point and raises "
-        "a bw_hz under 400 to 400, which the fast samples need."
+        "a bw_hz under 400 to 400, which the fast samples need. A request "
+        "with its own acquisition_frac keeps that instead, and is refused "
+        "when the share does not cover whole mains cycles."
     ),
     "swv": (
         "The hum cancels between the two halves of a pulse when half a "
@@ -271,6 +275,15 @@ _MAINS_HOW = {
         "60 Hz mains, is refused, because the peak height changes with the "
         "frequency. On the instrument, with 60 Hz mains and plain buffer, "
         "30 and 10 Hz were free of the hum that 25 Hz showed."
+    ),
+    "dpv": (
+        "The hum cancels between the reading just before the pulse and the "
+        "one at its end when the pulse lasts whole mains cycles: t_pulse "
+        "0.05 (3 cycles) or 0.0333333 for 60 Hz mains, 0.04 or 0.06 for 50 "
+        "Hz. Any other t_pulse is refused, because the peak height changes "
+        "with it. On the instrument, with 60 Hz mains, plain buffer and a "
+        "t_pulse of 0.05, hum of about 2% of the current was left (4 nA at "
+        "150 to 200 nA); SWV at 10 Hz showed under 1 nA there."
     ),
 }
 
@@ -285,11 +298,15 @@ def _mains_prop(technique: str) -> dict[str, Any]:
             f"or 50. {_MAINS_HOW[technique]} The result's "
             "'mains_cancelling' says what was changed: always tell the user "
             "the settings that were used. Left out, the window's own Mains "
-            "noise cancelling switch decides (60 Hz unless the user picked "
-            "something else); 0 runs without it. Give it when the user asks "
-            "for a run without hum or ripple. The run is refused when no "
-            "settings near the asked ones do it; the message says which "
-            "would. The switch in the window then shows what you gave here."
+            "noise cancelling switch decides (60 Hz unless the user or an "
+            "earlier mains_hz set something else), and when it is off, "
+            "'mains_cancelling' says so; 0 runs without it. Give it when the "
+            "user asks for a run without hum or ripple. The run is refused "
+            "when no settings near the asked ones do it; the message says "
+            "which would. The switch in the window then shows what you gave "
+            "here and stays there for every later run, the user's own "
+            "included, until it is changed. That holds for 0 too: after a "
+            "comparison run with 0, give the next run 60 (or 50) again."
         ),
     }
 
@@ -308,8 +325,8 @@ def _apply_mains(
     by the switch, it runs as requested and the result says so.
 
     Returns:
-        ``(arguments, what was done)``; the second is ``None`` when neither
-        asks for it, and for a technique it does nothing for.
+        ``(arguments, what was done)``; the second is ``None`` when the
+        request says 0, and for a technique it does nothing for.
 
     Raises:
         ValueError: If ``mains_hz`` is not a frequency offered, comes with
@@ -335,7 +352,18 @@ def _apply_mains(
                 "out. Nothing was run."
             )
     if not mains_hz:
-        return args, None
+        if asked is not None or technique not in CANCEL_TECHNIQUES:
+            return args, None
+        return args, {
+            MAINS_ARG: 0,
+            "set_by": "the window's switch",
+            "cancelled": False,
+            "changed": {},
+            "note": (
+                "Mains noise cancelling is off: nothing was changed to keep "
+                "mains hum out of this run."
+            ),
+        }
     settings = cancel_mains(technique, args, mains_hz)
     if settings.state == NOT_USED:
         return args, None
@@ -646,6 +674,59 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
                 MAINS_ARG: _mains_prop("swv"),
+            }),
+        },
+        {
+            "name": "run_dpv",
+            "description": (
+                "Run a differential pulse voltammetry (DPV) measurement on "
+                "the EmStat Pico + MUX16. Call this when the user asks for "
+                "a DPV or a differential pulse scan on one or more channels "
+                "(1-16); for a peak without a technique named, use run_swv. "
+                "The potential steps from e_begin to e_end (volts) in "
+                "e_step increments at scan_rate; at the end of every step a "
+                "pulse of e_pulse (volts) is added for t_pulse (seconds). "
+                "The reported current is the one at the end of the pulse "
+                "minus the one just before it. The pulse must take less "
+                "than half of a step: scan_rate below e_step / t_pulse / 2, "
+                "or the run is refused before it starts. The result "
+                "carries the same 'quality' block as run_swv: if quality_ok "
+                "is false the peak is CLIPPED and must not be reported; "
+                "re-run at 'suggested_cr' until it is true, and stop when "
+                "'rerange_exhausted' is true. After a clean run, chain "
+                "export_session -> analyze_swv, which reads a DPV scan the "
+                "same way."
+                + _RUN_RULES
+            ),
+            "input_schema": _measurement_schema({
+                "e_begin": _num(
+                    "Start potential in volts (default -0.5). DPV sweeps in "
+                    "ONE direction."
+                ),
+                "e_end": _num(
+                    "End potential in volts (default 0.5). The pulse is "
+                    "added on top: the electrode reaches e_end + e_pulse."
+                ),
+                "e_step": _num("Potential step in volts (default 0.005)."),
+                "e_pulse": _num(
+                    "Height of the pulse in volts (default 0.05), without a "
+                    "sign: it goes in the direction of the scan. Compare it "
+                    "with twice the amplitude of an SWV."
+                ),
+                "t_pulse": _num(
+                    "Length of the pulse in seconds (default 0.05)."
+                ),
+                "scan_rate": _num(
+                    "Scan rate in V/s (default 0.04). With e_step it sets "
+                    "the time of a step."
+                ),
+                "t_eq": _num(
+                    "Hold at e_begin in seconds on each channel before its "
+                    "sweep, nothing recorded (default 0)."
+                ),
+                "cr": _cr_prop(),
+                "bw_hz": _bw_prop(),
+                MAINS_ARG: _mains_prop("dpv"),
             }),
         },
         # run_cp was retired from the tool surface on 2026-07-28.  The EmStat
@@ -988,10 +1069,13 @@ def _make_measurement_handler(
         # the window's switch can show it. Left out, the switch stays.
         asked = args.get(MAINS_ARG)
         shown = {} if asked is None else {MAINS_ARG: asked}
+        requested = {k: v for k, v in args.items() if k != MAINS_ARG}
         try:
             args, mains = _apply_mains(technique, args, mains_switch())
         except ValueError as exc:
             return {"ok": False, "technique": technique, "error": str(exc)}
+        if args != requested:
+            shown["asked_params"] = requested
         result = await runner(
             args,
             channels=channels,

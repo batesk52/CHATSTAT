@@ -6,6 +6,10 @@ Task tracking for this repository.
 
 ## In Progress
 
+- [WAITING | 2026-12-29] src/techniques/scripts.py, src/techniques/mains_cancel.py, src/agent/tools.py, src/agent/engine_adapter.py, docs, tests - **DPV on trial**: in the technique list and as `run_dpv` (branch feature/dpv, on top of feature/cv-mains-ripple)
+  - The old defaults (5 mV, 50 ms, 0.05 V/s) lie on the limit of the manual (section 14.35), which the instrument refuses; the default scan rate is now 0.04 V/s, and a pulse that does not fit is refused before the run.
+  - Run through the real engine with a simulated instrument, from the script to the peak in the saved file. Run once on the instrument through the agent's tool (plain buffer, 60 Hz mains, 5 mV, 50 mV for 50 ms, 0.04 V/s): 115 points 121 ms apart, none late or overloaded, no false peak, hum of about 2% of the current left (4 nA at 150 to 200 nA). Three more scans on the same day at 0.04144 V/s, where a step lasts seven whole mains cycles, scattered by 0.8 nA from point to point instead of 4.2 nA: the hum is then a steady offset. A redox compound gave a peak of 639 nA above the buffer scan, SWV 635 nA. The Start button was not used; the PSTrace names of the pulse settings are still not compared with a PSTrace file.
+
 - [WAITING | 2026-12-29] src/techniques/mains_cancel.py and mains.py (new), src/gui/mains_switch.py (new), src/agent/mains_ripple.py and mains_note.py (new), src/techniques/scripts.py, src/gui, src/agent/tools.py, docs, tests - **Mains noise cancelling**: one switch for all techniques, the measuring share for the CV, and a noise check that finds mains hum in a CV (branch feature/cv-mains-ripple, cut from main 2da56e3).
   - **Seen on the instrument.** CVs at 5 mV and 100 mV/s carried a slow wave of about 2 Hz, and the noise check called them clean. It is 60 Hz pickup: with a point every 48.352 ms it folds to 2.05 Hz. The point time follows from the step the instrument makes, 4.835 mV for 5 mV (whole steps of 0.53724 mV, read from saved CVs at five step sizes; the arrival times agree).
   - **The CV: one mains cycle in every step.** With hum cancelling on, a CV keeps its step, scan rate and ranging and gets `acquisition_frac`, so that the instrument measures over whole mains cycles in every step: 0.386 at 5 mV, 100 mV/s and 60 Hz (one cycle, 16.7 ms).
@@ -44,6 +48,16 @@ Task tracking for this repository.
 ---
 
 ## Completed
+
+- [x | Session | 2026-12-29] src/techniques/mains_cancel.py and scripts.py, src/engine/sequence_runner.py, src/gui/sequence_panel.py, mains_switch.py and main_window.py, src/agent/tools.py and engine_adapter.py, src/data/models.py, tests, docs - What a review of feature/cv-mains-ripple and feature/dpv found before the merge into main (branch fix/mains-review-findings).
+  - **Alternating CA.** The added samples made a round longer than `t_interval`, so points came further apart than asked and the run took longer. The switch now knows how many channels a run measures: when a round would no longer fit, nothing is changed and the note names an interval or a number of channels that does; one that did not fit before either still runs, and the note says how long a round takes.
+  - **CA.** A run with a measuring share of its own no longer gets fast samples added to it. With a `t_interval` that is no whole number of microseconds nothing is changed, and the note names one that is.
+  - **Sequences.** Every step's script is generated before the first step starts, so a DPV pulse that does not fit or an open CV cycle no longer stops a sequence halfway. The dock names the steps that mains noise cancelling runs with other settings.
+  - **DPV.** A negative pulse or step is refused: the manual (section 14.35) takes both without a sign.
+  - **The window after an agent's run** shows the settings that were asked for, not the samples and the bandwidth that cancelling worked out, so the next Start works them out again.
+  - **The agent.** The tool text says that `mains_hz` stays on the window's switch for later runs. A run with the switch Off says so in its result. The noise note of a CA whose points are already means no longer advises a lower bandwidth.
+  - **Test crash.** With the new tests the agent tests crashed Python in an unchanged test: a fixture closed its main window without deleting it, and garbage collection removed the plots during a later test. The fixture now deletes it. The old code crashes the same way when a collection is forced at that line.
+  - Checked: 2428 tests and the eight smoke scripts pass. The new tests fail on the code before (33 cases). 2,500 random requests per technique give the same scripts before and after, except DPV requests with a negative step or pulse, which are refused. Not run on the instrument.
 
 - [x | Session | 2026-12-23] src/comms/serial_connection.py, tests/comms/fake_pico_port.py, tests/comms/test_script_start_discard.py (new), tests/engine/test_fast_ca_realtime.py, architecture.md, lessons.md - A run after a cut-off run no longer starts with points of the run before, and the fast-read fix below is checked against battery power (branch fix/fast-ca-realtime).
   - **Seen on the instrument.** The run after the cut-off 300 s read has 3,107 points instead of 3,000. Its first 107 points have the noise of the run before: a standard deviation of 0.047 against 0.079 for the rest. The rest was measured with the laptop on its charger, the run before on battery (0.050).

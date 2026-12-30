@@ -54,9 +54,9 @@ with this line has not been opened in PSTrace.
 
 ## Not yet verified (no reference file)
 - **DPV** pulse keys (`e_pulse`, `t_pulse`) — couldn't be confirmed
-  without a native PSTrace DPV file, so DPV has been **deactivated**
-  (removed from `_VERIFIED_TECHNIQUES`, hidden from the GUI). Re-add it
-  there + verify the pulse keys once a reference is available.
+  without a native PSTrace DPV file. DPV is offered on trial all the
+  same: PSTrace may show its own default pulse settings for such a file.
+  Verify the keys once a reference is available.
 - **GEIS** `i_dc`/`i_ac` — only the frequency keys are mapped.
 
 ## Provenance: how the CA mapping was found

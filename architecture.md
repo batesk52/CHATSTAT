@@ -150,8 +150,8 @@ Embedded language-model agent.
 #### `mains_cancel.py`
 **Purpose:** Mains noise cancelling, the one switch for all techniques
 **Interfaces:**
-- `cancel_mains(technique, params, mains_hz) -> MainsSettings` - the settings to run, those that were changed, a sentence for the person and a state: `cancels`, `not_possible` (nothing near the asked settings works; they are returned unchanged) or `not_used` (EIS). CA gets `samples_per_point`, a CV `acquisition_frac` (its step, scan rate and ranging stay), the alternating CA `samples_per_visit`, SWV a frequency of mains / 2n within 5% of the asked one. It never replaces a number of samples the person set
-- `not_cancelled(technique, params, mains_hz)` - the reason only, for the question before a run
+- `cancel_mains(technique, params, mains_hz, *, n_channels=None) -> MainsSettings` - the settings to run, those that were changed, a sentence for the person and a state: `cancels`, `not_possible` (nothing near the asked settings works; they are returned unchanged) or `not_used` (EIS). CA gets `samples_per_point`, a CV `acquisition_frac` (its step, scan rate and ranging stay), the alternating CA `samples_per_visit`, SWV a frequency of mains / 2n within 5% of the asked one. It never replaces a number of samples the person set and adds none to a CA with its own `acquisition_frac`. With `n_channels` the alternating CA is `not_possible` when a round that fitted in `t_interval` no longer would (`scripts.alternating_round_s`, which `generate` paces the rounds with)
+- `not_cancelled(technique, params, mains_hz, *, n_channels=None)` - the reason only, for the question before a run
 
 ### Module: `data`
 
@@ -336,7 +336,7 @@ The concurrency model is specified in full under "Embedded Agent - Threading/Asy
 - `mock_engine.py` - mock engine and mock connection with the same signals, for the no-hardware path
 - `session_log.py` - `SessionLog`, one JSON Lines file per conversation under `~/.emstat_pico_mux16/agent_sessions/`. The worker writes every event from the agent thread and flushes each line; a lock guards the file. Before and after each tool call it reads `EngineAdapter.script_provenance()` (the connection's `scripts_sent` count and `last_script_digest`, set in `PicoConnection.send_script`), so a run's result line carries the digest of the script it sent. A tool result that carries `refused_by: "request_limits"` also writes a `limit_refused` event (tool, technique, each violation, the limits) right after its `tool_result` line. Every line is scrubbed of the registered API key and of anything shaped like `sk-ant-...`
 
-**Tool surface: 26 tools** (4 `run_*`, 5 device tools, `export_session`, 7 vendored analysis tools, `analyze_swv`, 4 preset and sequence tools, `request_cell_switch`, 3 memory tools). The run surface is deliberately narrower than the generator registry: there is no `run_geis` (galvanostatic impedance is withdrawn) and no `run_cp` (the EmStat Pico has no galvanostat). `analyze_cp` remains, because chronopotentiometry data recorded on other instruments can still be analyzed.
+**Tool surface: 27 tools** (5 `run_*`, 5 device tools, `export_session`, 7 vendored analysis tools, `analyze_swv`, 4 preset and sequence tools, `request_cell_switch`, 3 memory tools). The run surface is deliberately narrower than the generator registry: there is no `run_geis` (galvanostatic impedance is withdrawn) and no `run_cp` (the EmStat Pico has no galvanostat). `analyze_cp` remains, because chronopotentiometry data recorded on other instruments can still be analyzed.
 
 Adding a technique to `MEASUREMENT_TECHNIQUES` is only half the change: `build_tool_defs()` returns a hand-written list and `build_registry` looks up `defs[f"run_{technique}"]`, so a name without its tool definition raises `KeyError` when the registry is built.
 

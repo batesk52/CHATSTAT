@@ -344,6 +344,58 @@ def test_eis_step_follows_toggle_and_is_not_forced(qapp) -> None:
     assert eis_entry.config.auto_save is None  # toggle off, EIS not forced
 
 
+@pytest.mark.parametrize(
+    ("technique", "params", "words"),
+    [
+        ("dpv", {"e_step": 0.005, "t_pulse": 0.05, "scan_rate": 0.05},
+         "pulse is too long"),
+        ("cv", {"e_begin": 0.0, "e_vertex2": -0.2}, "must match"),
+        ("ca_alt_mux", {"t_interval": 0.0}, "division by zero"),
+    ],
+)
+def test_a_step_without_a_script_stops_the_queue_before_it_starts(
+    qapp, technique, params, words
+) -> None:
+    """Not after the steps before it have run on the cell."""
+    from src.data.presets import PresetManager
+    from src.data.sequence import Sequence, SequenceStep
+
+    steps = [
+        SequenceStep(technique="ca", channels=[1]),
+        SequenceStep(technique=technique, params=params, channels=[1]),
+    ]
+    engine = MockEngine()
+
+    with pytest.raises(ValueError, match=words) as refused:
+        SequenceRunner.from_sequence(
+            engine, None, Sequence("s", steps),
+            PresetManager(path=str(_tmp_store())),
+        )
+
+    assert str(refused.value).startswith(f"Step 2 ({technique.upper()}): ")
+    assert engine.started_configs == []
+
+
+def test_the_script_check_leaves_the_parameters_alone(qapp) -> None:
+    from src.data.presets import PresetManager
+    from src.data.sequence import Sequence, SequenceStep
+
+    params = {"t_interval": 1.0, "settle_time": 0.1}
+    steps = [
+        SequenceStep(technique="ca_alt_mux", params=params, channels=channels)
+        for channels in ([1], list(range(1, 9)))
+    ]
+    runner = SequenceRunner.from_sequence(
+        MockEngine(), None, Sequence("s", steps),
+        PresetManager(path=str(_tmp_store())), mains_hz=60,
+    )
+
+    # A round of 8 channels with 5 samples each does not fit in 1 s.
+    one, eight = (entry.config.params for entry in runner._queue)
+    assert one == {**params, "samples_per_visit": 5}
+    assert eight == params
+
+
 def _tmp_store():
     """Return a throwaway preset-store path in a temp dir."""
     import tempfile

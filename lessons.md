@@ -140,3 +140,13 @@ Each lesson follows this pattern:
   **Mistake:** Mains noise cancelling was shipped switched off. In a freshly started window the first CV had its ripple back, and nothing said why. The user had asked whether it was really automatic.
   **Root Cause:** The default was chosen to keep every script as it was, not from what a person at the bench expects of a new window. The runs that proved it had all asked for it by name.
   **Rule:** Test a fix the way a person meets it: a new window, no saved settings, nothing said about the feature. If it helps nearly every run and warns where it cannot, make it the default, and store Off as a choice of its own.
+
+- **Date:** 2026-12-29
+  **Mistake:** Mains noise cancelling added samples to an alternating CA without asking whether a round of all channels still fits in `t_interval`, and a sequence with a step that has no valid script started and stopped halfway.
+  **Root Cause:** The change was checked on one technique and one channel at a time. The settings it adds were never followed to what else depends on them: the number of channels, the time of a round, the steps of a sequence.
+  **Rule:** When code changes settings for the person, list everything that is worked out from those settings (time of a run, spacing of the points, other channels, later runs, what the form shows) and test each. Build every script of a queue before the first one starts.
+
+- **Date:** 2026-12-29
+  **Mistake:** With a few new tests the agent tests crashed Python (access violation) in a test that had not changed.
+  **Root Cause:** A fixture closed its main window but did not delete it. Garbage collection then removed the window's plots in the middle of a later test's event loop. The weakness was there before; the new tests only moved the moment of collection.
+  **Rule:** A test fixture that opens a window closes it, calls `deleteLater()` and sends the `DeferredDelete` events. When a crash comes with new tests, force a garbage collection at the crashing line on the old code before blaming the change.

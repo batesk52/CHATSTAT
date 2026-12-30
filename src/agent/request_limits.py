@@ -307,6 +307,14 @@ def estimate_duration_s(
         steps = int(abs(end - begin) / step + _EPS) + 1
         per = t_eq + steps / frequency
         what = f"{t_eq:g} s equilibration + {steps} steps at {frequency:g} Hz"
+    elif technique == "dpv":
+        begin = _number(params.get("e_begin", -0.5))
+        end = _number(params.get("e_end", 0.5))
+        if begin is None or end is None:
+            raise ValueError("e_begin and e_end must be numbers")
+        sweep = abs(end - begin) / _positive(params, "scan_rate", 0.04)
+        per = t_eq + sweep
+        what = f"{t_eq:g} s equilibration + a scan of {sweep:.0f} s"
     elif technique == "eis":
         sweep = _eis_sweep_s(params)
         per = t_eq + sweep
