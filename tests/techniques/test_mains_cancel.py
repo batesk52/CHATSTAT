@@ -280,7 +280,7 @@ def test_without_the_number_of_channels_the_round_is_not_judged() -> None:
 @pytest.mark.parametrize(
     ("t_interval", "words"),
     [(0.0333333, "Use 0.033333 s."), (1 / 60, "Use 0.016667 s."),
-     (1 / 3, "Use 0.333333 s.")],
+     (1 / 3, "Use 0.333333 s."), (0.0166605, "Use 0.01666 s.")],
 )
 def test_a_t_interval_between_two_microseconds_names_the_nearest(
     t_interval: float, words: str

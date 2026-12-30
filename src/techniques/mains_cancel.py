@@ -183,7 +183,7 @@ def _cancel_ca(
             raise ValueError(
                 f"A t_interval of {t_interval:.9g} s is not a whole number "
                 "of microseconds, and averaging needs one. Use "
-                f"{round(t_interval, 6)!r} s."
+                f"{round(t_interval * 1e6) / 1e6!r} s."
             ) from None
     bandwidth = _with_bandwidth(full, changed)
     return changed, (
