@@ -41,8 +41,13 @@ from PyQt6.QtWidgets import (
 from src.data.presets import PresetManager
 from src.data.sequence import Sequence, SequenceStep
 from src.engine.sequence_runner import SequenceRunner
-from src.gui.parameter_form import left_over_notice, optional_param_problem
+from src.gui.parameter_form import (
+    left_over_notice,
+    optional_param_problem,
+    with_form_names,
+)
 from src.gui.sequence_step_widget import SequenceStepWidget
+from src.techniques.mains_cancel import cancel_mains, not_cancelled
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +118,7 @@ class SequencePanel(QWidget):
         self._export_base_provider = export_base_provider
         self._runner: Optional[SequenceRunner] = None
         self._start_guard: Optional[Callable[[], Optional[str]]] = None
+        self._mains_provider: Callable[[], Optional[int]] = lambda: None
         self._setup_ui()
         self._update_buttons(running=False)
 
@@ -127,6 +133,16 @@ class SequencePanel(QWidget):
         sequence does not start) or None. None (the default) checks nothing.
         """
         self._start_guard = guard
+
+    def set_mains_provider(
+        self, provider: Callable[[], Optional[int]]
+    ) -> None:
+        """Inject what tells the mains frequency to cancel (None for off).
+
+        Asked when a sequence starts; the steps themselves, and a saved
+        sequence, keep the values they show.
+        """
+        self._mains_provider = provider
 
     def set_preset_manager(self, manager: PresetManager) -> None:
         """Inject (or replace) the PresetManager the steps resolve against."""
@@ -293,13 +309,32 @@ class SequencePanel(QWidget):
         Run says so before it starts; such a step is allowed. Call it when
         :meth:`step_problem` has found nothing.
         """
+        mains_hz = self._mains_provider()
         notices = []
         for index, widget in enumerate(self._step_widgets(), start=1):
             step = widget.step()
-            notice = left_over_notice(step.technique, step.params)
+            params = step.params
+            if mains_hz is not None:
+                params = cancel_mains(step.technique, params, mains_hz).params
+            notice = left_over_notice(step.technique, params)
             if notice:
                 notices.append(f"Step {index}: {notice}")
         return notices
+
+    def mains_notices(self) -> list[str]:
+        """Name the steps the mains switch is on for but cannot help."""
+        mains_hz = self._mains_provider()
+        if mains_hz is None:
+            return []
+        reasons = [
+            not_cancelled(step.technique, step.params, mains_hz)
+            for step in (widget.step() for widget in self._step_widgets())
+        ]
+        return [
+            f"Step {index}: {with_form_names(reason)}"
+            for index, reason in enumerate(reasons, start=1)
+            if reason
+        ]
 
     def load_sequence(self, sequence: Sequence) -> None:
         """Replace the stack with a sequence's steps.
@@ -538,14 +573,18 @@ class SequencePanel(QWidget):
                 f"Cannot start the sequence: {problem}",
             )
             return
-        notices = self.left_over_notices()
-        if notices:
+        for title, notices in (
+            ("Mains Noise Not Cancelled", self.mains_notices()),
+            ("Samples Will Be Left Out", self.left_over_notices()),
+        ):
+            if not notices:
+                continue
             more = len(notices) - _MAX_STEPS_NAMED
             if more > 0:
                 notices[_MAX_STEPS_NAMED:] = [f"... and {more} more step(s)."]
             reply = QMessageBox.question(
                 self,
-                "Samples Will Be Left Out",
+                title,
                 "\n\n".join([*notices, "Start anyway?"]),
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No,
@@ -582,6 +621,7 @@ class SequencePanel(QWidget):
                 base_export_dir=base_export_dir,
                 auto_save_all=auto_save_all,
                 parent=self,
+                mains_hz=self._mains_provider(),
             )
         except (KeyError, ValueError) as exc:
             QMessageBox.warning(

@@ -212,7 +212,7 @@ def test_the_help_text_carries_the_measured_facts(qapp) -> None:
     assert "0.1866 gives one" in text
     assert "Mains hum averages out" in text
     # What was not measured.
-    assert "Not measured: a cell with liquid, other intervals, 50 Hz" in text
+    assert "Not measured: 50 Hz mains, and intervals outside 0.024 to" in text
     # The same figures as the run_ca tool description.
     from src.agent.tools import build_tool_defs
 
@@ -380,9 +380,9 @@ def test_a_wrong_value_gets_a_red_border(qapp) -> None:
 
 def test_the_key_on_another_technique_is_left_to_the_run_check() -> None:
     """The form's check speaks only for a form that has the field."""
-    assert optional_param_problem("cv", {KEY: 0.373}) is None
+    assert optional_param_problem("swv", {KEY: 0.373}) is None
     with pytest.raises(ValueError, match="offered for"):
-        TechniqueConfig(technique="cv", params={KEY: 0.373}, channels=[1])
+        TechniqueConfig(technique="swv", params={KEY: 0.373}, channels=[1])
 
 
 # ---------------------------------------------------------------------------

@@ -73,7 +73,8 @@ def test_the_description_says_what_a_caller_needs_to_know() -> None:
     assert "timing_not_met" in text
     # What is shown, and what is not.
     assert "On a dry strip" in text
-    assert "has not been measured in a cell with liquid" in text
+    assert "in buffer at t_interval 0.04835, 0.386 left 1 nA" in text
+    assert "not been measured with 50 Hz mains" in text
     json.dumps(defs["run_ca"])
 
 
@@ -98,7 +99,7 @@ def test_config_refuses_a_value_outside_zero_to_one(bad) -> None:
         build_technique_config("ca", {"acquisition_frac": bad})
 
 
-@pytest.mark.parametrize("technique", ["cv", "swv", "eis", "ca_alt_mux"])
+@pytest.mark.parametrize("technique", ["lsv", "swv", "eis", "ca_alt_mux"])
 def test_config_refuses_it_for_other_techniques(technique: str) -> None:
     with pytest.raises(ValueError, match="Unknown parameter"):
         build_technique_config(technique, {"acquisition_frac": 0.3333})

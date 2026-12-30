@@ -35,6 +35,7 @@ from typing import Any, Optional
 from src.data.electrode_presets import SetupSource, bind_to_setup, setups_from
 from src.data.models import TechniqueConfig
 from src.data.presets import Preset
+from src.techniques.scripts import refuse_run_only_params
 
 # On-disk wrapper identity.
 SEQUENCE_FILE_FORMAT = "mux16-sequence"
@@ -266,6 +267,7 @@ def build_config(
         re_ce_channels = list(step.re_ce_channels)
         if len(re_ce_channels) != len(channels):
             re_ce_channels = []
+        refuse_run_only_params(step.technique, step.params)
         return TechniqueConfig(
             technique=step.technique,
             params=dict(step.params),
@@ -296,6 +298,7 @@ def build_config(
     re_ce_channels = list(preset.re_ce_channels)
     if len(re_ce_channels) != len(channels):
         re_ce_channels = []
+    refuse_run_only_params(preset.technique, preset.params)
     return TechniqueConfig(
         technique=preset.technique,
         params=dict(preset.params),

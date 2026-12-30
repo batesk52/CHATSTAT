@@ -12,6 +12,15 @@ Each lesson follows this pattern:
 
 ## Lessons
 
+- **Date:** 2026-12-28
+  **Mistake:** The noise check called CVs clean that had a wave of 20 to 130 nA in them, plain to see on the plot. Its ripple index read 0.0.
+  **Root Cause:** The index takes a short running median off and looks at what is left, so it sees scatter from point to point only. 60 Hz sampled every 48 ms is a wave of 24 points and went into the "trend". The note did say that a clean reading is no guarantee, but the verdict field said "clean", and the field is what gets read.
+  **Rule:** For a known disturbance in sampled data, work out where sampling puts it from the real point time (not the nominal one) and look there. Try a noise check on saved files a person has called noisy, and at made-up frequencies in many files for false alarms, not on made-up curves only. When a check cannot see something, the verdict must say so, not only the note.
+- **Date:** 2026-12-29
+  **Mistake:** The CV got the measuring share, which rests on a factor measured on another technique, one day after CA had moved to sampling and averaging to be free of that factor. The user had to point it out.
+  **Root Cause:** The option was the nearest existing one, so it was extended without asking why CA had been given a second one.
+  **Rule:** Before a setting is carried to another technique, read why the last one was added. When two ways exist, offer the one that needs no measured constant, and name the constant if there is one.
+
 - **Date:** 2026-12-23
   **Mistake:** The run after a cut-off fast read began with 107 points of the cut-off run (3,107 points instead of 3,000). `send_script` cleared the receive buffer once, 0.3 s after the abort command.
   **Root Cause:** The cut-off run had ended with the receive buffer full and the instrument held by flow control, with more lines waiting in it. Nothing reads after an abort, so the link stayed like that until the next start. A purge makes room, the instrument sends again, and what it held arrives after the purge. One purge after a fixed wait clears what has arrived, not what is still to come.
@@ -116,3 +125,18 @@ Each lesson follows this pattern:
   **Mistake:** Tests added to `tests/agent/test_ecsa_files.py` vanished twice, and full runs reported 1036 tests instead of 1041. A one-off helper, `claude_test_files/fix_lsv_test.py`, rewrote that test file when run; its name matches pytest's default `*_test.py` pattern, and `claude_test_files/` is not excluded from collection, so every full run imported it and rolled the file back.
   **Root Cause:** A helper script was named like a test, and the suite collects every folder under the repository root.
   **Rule:** Never name an agent script `test_*.py` or `*_test.py`, in `claude_test_files/` or anywhere outside `tests/`. Put side effects of a one-off script under `if __name__ == "__main__":`. `pytest.ini` now sets `testpaths = tests` so `claude_test_files/` is never collected. After a full run, check `git status` for files the run changed; a test count that does not move after adding tests means something removed them.
+
+- **Date:** 2026-12-29
+  **Mistake:** Mains noise cancelling for the CV went out twice as working while its curves were still rippled. The first live runs were called free of hum, and the false steps at range changes were found only afterwards; the second version held the range and still had a ripple of 22 to 49 nA every 34 mV. The person at the bench saw it on the plot before the report did.
+  **Root Cause:** Success was judged by the one number the change was made for, the size of the 60 Hz line, and by a noise check that looks only there. The method, averaging fast samples, was carried over from CA, where the potential stands still, to a sweep, where every fast sample follows a new potential step.
+  **Rule:** Judge a change of how data are taken on the whole curve: plot it, take a smooth line off, look at everything that is left, and compare its shape with a run without the change, before saying that it works. A method checked on one technique is untested on another. Say "removed the hum" and "gave a clean curve" as two separate results.
+
+- **Date:** 2026-12-29
+  **Mistake:** The measuring share of a CV was offered as a field and as an argument of `run_cv`, although mains noise cancelling works it out. An agent's run left 0.386 in the field, which would have stopped the cancelling at the next scan rate. The user asked why the setting was there at all.
+  **Root Cause:** The CA field was carried over to the CV without asking what a person would use it for. The value follows from the mains frequency, the step and the scan rate.
+  **Rule:** Offer a setting only when a person or an agent has a choice to make with it. A value that follows from other settings is worked out when the run starts, shown in the note, the result and the files, and never offered as a field or an argument.
+
+- **Date:** 2026-12-29
+  **Mistake:** Mains noise cancelling was shipped switched off. In a freshly started window the first CV had its ripple back, and nothing said why. The user had asked whether it was really automatic.
+  **Root Cause:** The default was chosen to keep every script as it was, not from what a person at the bench expects of a new window. The runs that proved it had all asked for it by name.
+  **Rule:** Test a fix the way a person meets it: a new window, no saved settings, nothing said about the feature. If it helps nearly every run and warns where it cannot, make it the default, and store Off as a choice of its own.

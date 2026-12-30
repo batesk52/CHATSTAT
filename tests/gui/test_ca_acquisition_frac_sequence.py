@@ -397,7 +397,7 @@ def test_the_key_on_a_step_of_another_technique_is_still_refused(
     assert engine.started == []
     (message,) = boxes
     assert "Invalid Sequence" in message
-    assert "acquisition_frac is offered for ['ca'] only" in message
+    assert "Unknown parameter(s) for technique 'cv': ['acquisition_frac']" in message
 
 
 # ---------------------------------------------------------------------------

@@ -45,6 +45,7 @@ from src.agent.setup_wiring import (
 from src.data.models import default_re_ce_channel
 from src.data.presets import Preset, read_preset_file, write_preset_file
 from src.data.sequence import Sequence, SequenceStep
+from src.techniques.scripts import refuse_run_only_params
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,7 @@ def _config_from_step(
             f"'{SETUP_ARG}' (a setup name from device_status)."
         )
     args = dict(step.get("params") or {})
+    refuse_run_only_params(str(technique), args)
     # An optional parameter (one with no default: the CA acquisition_frac
     # and samples_per_point) is saved when it is given. The window's form
     # has a field for every optional parameter, so a run started there

@@ -38,12 +38,21 @@ from src.agent.setup_wiring import (
     resolve_setup,
     setup_prop,
 )
+from src.techniques.mains import MAINS_FREQUENCIES
+from src.techniques.mains_cancel import (
+    CANCELS,
+    NOT_POSSIBLE,
+    NOT_USED,
+    cancel_mains,
+)
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
     EIS_RANGE_MODES,
     RANGE_MODES,
     SAMPLES_PER_POINT_KEY,
+    refuse_run_only_params,
+    technique_params,
 )
 
 logger = logging.getLogger(__name__)
@@ -212,14 +221,136 @@ def _acquisition_frac_prop() -> dict[str, Any]:
             "gives 22.3 ms, neither a whole number of cycles. For other "
             "cases: share = cycles / (mains frequency x t_interval x "
             "0.893). On a dry strip 0.373 left under 1 nA of slow wave "
-            "where the default left 24 to 57 nA. It has not been measured "
-            "in a cell with liquid, at other intervals or with 50 Hz "
-            "mains. A large share leaves less time for the rest of each "
+            "where the default left 24 to 57 nA; in buffer at t_interval "
+            "0.04835, 0.386 left 1 nA where the default left 46 nA. In a "
+            "CV it was checked with points 24 to 97 ms apart. It has not "
+            "been measured with 50 Hz mains. A "
+            "large share leaves less time for the rest of each "
             "interval and can make the instrument miss its sample times: "
             "after a run with this set, look in range_status for points "
             "with the status timing_not_met. Set it only when the user "
             "asks."
         ),
+    }
+
+
+#: Argument of the run tools that keeps mains hum out. It is worked out here
+#: and never becomes a parameter of the run: the run, its files and a saved
+#: preset carry the settings it gives.
+MAINS_ARG = "mains_hz"
+
+#: What tells the mains frequency the window's switch cancels (None: off).
+MainsSwitchReader = Callable[[], Optional[int]]
+
+_MAINS_HOW = {
+    "cv": (
+        "The instrument then measures over a whole number of mains cycles in "
+        "every potential step. How long that is follows from e_step, "
+        "scan_rate and the mains frequency, so there is nothing else to "
+        "set; e_step, scan_rate and the current range stay as asked, and "
+        "'measuring_share' in the result names the time that was used. A "
+        "point must last long enough for one "
+        "cycle (23.3 ms at 60 Hz, 28 ms at 50 Hz). Every point is then "
+        "measured for longer and from earlier in its step than by default, "
+        "so more of the charging current can be in it: compare peak "
+        "currents, charges and capacitances only between CVs with the same "
+        "share. On the instrument, in plain buffer with 60 Hz mains, CVs "
+        "from 0.05 to 0.2 V/s at e_step 0.005 and at 0.4 V/s at e_step "
+        "0.01 went from 12 to 46 nA of hum to under 1 nA."
+    ),
+    "ca": (
+        "Every stored point is then the mean of many fast samples over a "
+        "whole number of mains cycles. It sets samples_per_point and raises "
+        "a bw_hz under 400 to 400, which the fast samples need."
+    ),
+    "swv": (
+        "The hum cancels between the two halves of a pulse when half a "
+        "pulse lasts whole mains cycles: at a frequency of 30, 15 or 10 Hz "
+        "for 60 Hz mains, and 25 or 12.5 Hz for 50 Hz. A frequency within "
+        "5% of one of these is moved to it; any other, such as 25 Hz with "
+        "60 Hz mains, is refused, because the peak height changes with the "
+        "frequency. On the instrument, with 60 Hz mains and plain buffer, "
+        "30 and 10 Hz were free of the hum that 25 Hz showed."
+    ),
+}
+
+
+def _mains_prop(technique: str) -> dict[str, Any]:
+    """Schema for the option that keeps mains hum out of a run."""
+    return {
+        "type": "integer",
+        "enum": [0, *sorted(MAINS_FREQUENCIES)],
+        "description": (
+            "Mains noise cancelling: the mains frequency, 60 (North America) "
+            f"or 50. {_MAINS_HOW[technique]} The result's "
+            "'mains_cancelling' says what was changed: always tell the user "
+            "the settings that were used. Left out, the window's own Mains "
+            "noise cancelling switch decides (60 Hz unless the user picked "
+            "something else); 0 runs without it. Give it when the user asks "
+            "for a run without hum or ripple. The run is refused when no "
+            "settings near the asked ones do it; the message says which "
+            "would. The switch in the window then shows what you gave here."
+        ),
+    }
+
+
+#: The parameter ``mains_hz`` sets, which a request may not give as well.
+_MAINS_SETS = {"ca": SAMPLES_PER_POINT_KEY}
+
+
+def _apply_mains(
+    technique: str, args: dict[str, Any], switch: Optional[int]
+) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
+    """Give a run the settings that keep mains hum out, when that is asked.
+
+    ``mains_hz`` in the request wins over the window's switch. Asked for by
+    the request, a run that cannot be kept free of hum is refused. Asked for
+    by the switch, it runs as requested and the result says so.
+
+    Returns:
+        ``(arguments, what was done)``; the second is ``None`` when neither
+        asks for it, and for a technique it does nothing for.
+
+    Raises:
+        ValueError: If ``mains_hz`` is not a frequency offered, comes with
+            the parameter it sets, or no settings near the asked ones work;
+            or if the request gives a parameter only the run may have.
+    """
+    args = dict(args)
+    refuse_run_only_params(technique, args)
+    asked = args.pop(MAINS_ARG, None)
+    if asked is None:
+        mains_hz = switch
+    elif isinstance(asked, bool) or asked not in (0, *MAINS_FREQUENCIES):
+        raise ValueError(
+            f"{MAINS_ARG} must be one of {[0, *sorted(MAINS_FREQUENCIES)]}; "
+            f"got {asked!r}. Nothing was run."
+        )
+    else:
+        mains_hz = asked
+        sets = _MAINS_SETS.get(technique)
+        if asked and args.get(sets) is not None:
+            raise ValueError(
+                f"Give {MAINS_ARG} or {sets}, not both: {MAINS_ARG} works it "
+                "out. Nothing was run."
+            )
+    if not mains_hz:
+        return args, None
+    settings = cancel_mains(technique, args, mains_hz)
+    if settings.state == NOT_USED:
+        return args, None
+    if asked and settings.state == NOT_POSSIBLE:
+        raise ValueError(f"{settings.message} Nothing was run.")
+    was = {**technique_params(technique), **args}
+    return settings.params, {
+        MAINS_ARG: mains_hz,
+        "set_by": MAINS_ARG if asked else "the window's switch",
+        "cancelled": settings.state == CANCELS,
+        "changed": {
+            name: {"asked": was.get(name), "used": value}
+            for name, value in settings.changed.items()
+        },
+        "note": settings.message,
     }
 
 
@@ -332,9 +463,19 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "clean acquisition settings before the full scan, run a quick "
                 "CV over a SMALL potential window (e.g. e_begin=-0.1, "
                 "e_vertex1=0.1, e_vertex2=-0.1) and read ripple_ratio; if "
-                "noise_ok is false (elevated ripple -- usually 50/60 Hz mains "
+                "it is high (0.02 or more -- usually 50/60 Hz mains "
                 "pickup), lower bw_hz (e.g. 400 -> 40) and re-run, driving "
-                "ripple_ratio down, then use that bandwidth for the full CV."
+                "ripple_ratio down, then use that bandwidth for the full CV. "
+                "MAINS HUM: a CV has only some 10 to 50 points a second, so "
+                "hum shows as a SLOW wave ('mains_folding' says at how many "
+                "Hz) that ripple_ratio cannot see. 'mains' in each channel's "
+                "noise block measures it there: verdict 'elevated' with "
+                "ripple_a, its half-height in amperes, makes noise_ok false. "
+                "Re-run with mains_hz=60 (or 50), which averages it out; a "
+                "low bw_hz only makes it smaller. The verdict of that run "
+                "says what is left. 'hidden' and 'not_judged' mean "
+                "it could not be looked for, not that it is absent; a sweep "
+                "of fewer than about 45 points is not judged."
                 + _RUN_RULES
             ),
             "input_schema": _measurement_schema({
@@ -367,6 +508,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
+                MAINS_ARG: _mains_prop("cv"),
             }),
         },
         {
@@ -429,6 +571,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
                 "range_mode": _range_mode_prop(),
+                MAINS_ARG: _mains_prop("ca"),
                 ACQUISITION_FRAC_KEY: _acquisition_frac_prop(),
                 SAMPLES_PER_POINT_KEY: _samples_per_point_prop(),
             }),
@@ -502,6 +645,7 @@ def build_tool_defs() -> list[dict[str, Any]]:
                 ),
                 "cr": _cr_prop(),
                 "bw_hz": _bw_prop(),
+                MAINS_ARG: _mains_prop("swv"),
             }),
         },
         # run_cp was retired from the tool surface on 2026-07-28.  The EmStat
@@ -799,6 +943,7 @@ def _make_measurement_handler(
     adapter: EngineAdapter,
     technique: str,
     setups: SetupProvider = default_setup_provider,
+    mains_switch: MainsSwitchReader = lambda: None,
 ) -> ToolHandler:
     """Build the async handler for one run_* measurement tool.
 
@@ -839,12 +984,24 @@ def _make_measurement_handler(
         ):
             if option in args and args[option] is None:
                 del args[option]
-        return await runner(
+        # What the request itself says about hum goes along with the run, so
+        # the window's switch can show it. Left out, the switch stays.
+        asked = args.get(MAINS_ARG)
+        shown = {} if asked is None else {MAINS_ARG: asked}
+        try:
+            args, mains = _apply_mains(technique, args, mains_switch())
+        except ValueError as exc:
+            return {"ok": False, "technique": technique, "error": str(exc)}
+        result = await runner(
             args,
             channels=channels,
             electrode_config_mode=mode,
             re_ce_channels=re_ce,
+            **shown,
         )
+        if mains is not None and result.get("ok"):
+            result = {**result, "mains_cancelling": mains}
+        return result
 
     return handler
 
@@ -855,6 +1012,7 @@ def build_registry(
         Iterable[tuple[dict[str, Any], ToolHandler]]
     ] = None,
     setups: SetupProvider = default_setup_provider,
+    mains_switch: MainsSwitchReader = lambda: None,
 ) -> ToolRegistry:
     """Build the standard registry bound to *adapter*.
 
@@ -864,6 +1022,9 @@ def build_registry(
         extra_tools: Optional ``(tool_def, handler)`` pairs appended
             after the built-in tools -- the Batch 3 analysis tools
             plug in here (or call ``registry.register`` later).
+        mains_switch: Returns the mains frequency the window's Mains noise
+            cancelling switch is set to, or None for off. Read for every
+            run, on the agent's thread.
         setups: Returns the electrode setups that can be picked by name
             (``{key: ElectrodePreset}``), read on every call. The GUI
             passes its own store (built-ins plus the person's saved
@@ -882,7 +1043,9 @@ def build_registry(
     for technique in MEASUREMENT_TECHNIQUES:
         registry.register(
             defs[f"run_{technique}"],
-            _make_measurement_handler(adapter, technique, setups),
+            _make_measurement_handler(
+                adapter, technique, setups, mains_switch
+            ),
         )
 
     async def _list_ports(_tool_input: dict[str, Any]) -> dict[str, Any]:

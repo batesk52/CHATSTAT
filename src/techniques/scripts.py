@@ -217,19 +217,24 @@ def validate_range_mode(technique: str, params: Any) -> str:
     return mode
 
 
-#: The optional CA parameter that sets the acquisition fraction: the share
-#: of each ``meas_loop_ca`` interval in which the converter measures
-#: (``set_acquisition_frac``, MethodSCRIPT manual v1.10 section 14.16.1;
-#: EmStat Pico, MethodSCRIPT 1.3 and later). The key is not in
+#: The parameter of CA and CV that sets the acquisition fraction:
+#: the share of each iteration of the measurement loop in which the
+#: converter measures (``set_acquisition_frac``, MethodSCRIPT manual v1.10
+#: section 14.16.1; EmStat Pico, MethodSCRIPT 1.3 and later). The manual
+#: gives it for measurement loops in general and takes the iteration time
+#: from the arguments of the loop: ``t_interval`` for CA, the step over the
+#: scan rate for CV (``src/techniques/mains.py``). The key is not in
 #: ``_DEFAULTS``: left out, no line is written and the instrument keeps the
-#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one CA has
-#: always sent.
+#: 0.25 that ``set_pgstat_mode`` sets, so the script is the one the
+#: technique has always sent. For CA a person or an agent may give it; for
+#: CV only mains noise cancelling sets it (:data:`_RUN_ONLY_PARAMS`).
 ACQUISITION_FRAC_KEY = "acquisition_frac"
 
 #: Techniques that accept :data:`ACQUISITION_FRAC_KEY`. The preamble is
-#: shared by every low-speed technique, but only CA has a reason to change
-#: the fraction so far, and only CA has been run with it.
-ACQUISITION_FRAC_TECHNIQUES = ("ca",)
+#: shared by every low-speed technique, but only these two have a reason to
+#: change the fraction so far. Both have been run with it on the instrument
+#: (``docs/mains_check.md``).
+ACQUISITION_FRAC_TECHNIQUES = ("ca", "cv")
 
 #: Decimal places kept when the fraction is written. The literal is an
 #: integer and an SI prefix (``250m`` in the manual's example). The manual
@@ -259,14 +264,23 @@ SAMPLES_PER_POINT_TECHNIQUES = ("ca",)
 #: in microseconds (0.002 s). Measured on an EmStat Pico: 500 samples a
 #: second arrive on time; at 1000 a second nearly every sample carries the
 #: status "timing not met".
-_MIN_SAMPLE_INTERVAL_US = 2000
+MIN_SAMPLE_INTERVAL_US = 2000
 
 #: The optional parameters, in the order the forms show them, each with
 #: the techniques that accept it.
 _OPTIONAL_PARAMS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (ACQUISITION_FRAC_KEY, ACQUISITION_FRAC_TECHNIQUES),
+    (ACQUISITION_FRAC_KEY, ("ca",)),
     (SAMPLES_PER_POINT_KEY, SAMPLES_PER_POINT_TECHNIQUES),
 )
+
+#: Parameters a run may carry that nobody is asked for. The share of a CV
+#: follows from the mains frequency, the step and the scan rate, so
+#: ``mains_cancel.cancel_mains`` works it out when a run starts. No form
+#: shows it, no preset keeps it and no tool takes it; the result and the
+#: files of the run name the value that was used.
+_RUN_ONLY_PARAMS: dict[str, tuple[str, ...]] = {
+    "cv": (ACQUISITION_FRAC_KEY,),
+}
 
 
 def optional_params(technique: str) -> tuple[str, ...]:
@@ -286,6 +300,26 @@ def optional_params(technique: str) -> tuple[str, ...]:
     """
     name = str(technique).lower()
     return tuple(key for key, offered in _OPTIONAL_PARAMS if name in offered)
+
+
+def run_only_params(technique: str) -> tuple[str, ...]:
+    """Parameter names only the application itself adds to a run."""
+    return _RUN_ONLY_PARAMS.get(str(technique).lower(), ())
+
+
+def refuse_run_only_params(technique: str, params: Any) -> None:
+    """Refuse a request or a preset that gives such a parameter itself.
+
+    Raises:
+        ValueError: Naming the parameter and what to use instead.
+    """
+    given = [name for name in run_only_params(technique) if name in params]
+    if given:
+        raise ValueError(
+            f"Unknown parameter(s) for technique {technique!r}: {given}. "
+            "Mains noise cancelling works that out when a run starts; to "
+            "keep mains hum out give the run mains_hz (60 or 50)."
+        )
 
 
 def validate_acquisition_frac(technique: str, params: Any) -> float | None:
@@ -442,17 +476,17 @@ def _sample_plan(technique: str, params: Any) -> tuple[int, int] | None:
             f"{interval_s!r} s."
         )
 
-    most = interval_us // _MIN_SAMPLE_INTERVAL_US
+    most = interval_us // MIN_SAMPLE_INTERVAL_US
     if count > most:
         asked = f"{key} {count} with t_interval {interval_s!r} s"
         limit = (
-            f"at least {_MIN_SAMPLE_INTERVAL_US / 1e6:g} s between samples "
+            f"at least {MIN_SAMPLE_INTERVAL_US / 1e6:g} s between samples "
             "(500 samples a second, the fastest the instrument keeps time at)"
         )
         if most < 2:
             raise ValueError(
                 f"{asked} cannot be run: averaging needs {limit}, so "
-                f"t_interval must be {2 * _MIN_SAMPLE_INTERVAL_US / 1e6:g} s "
+                f"t_interval must be {2 * MIN_SAMPLE_INTERVAL_US / 1e6:g} s "
                 "or more."
             )
         raise ValueError(
@@ -865,7 +899,7 @@ def _preamble(params: dict[str, Any]) -> list[str]:
     default script stays byte for byte what has been run on the
     instrument.
 
-    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA only) adds one
+    ``acquisition_frac`` (:data:`ACQUISITION_FRAC_KEY`, CA and CV) adds one
     line, ``set_acquisition_frac {fraction}``, directly after
     ``set_pgstat_mode 2``: that command sets the fraction back to 0.25, so
     the line has to follow it (manual v1.10 section 14.16.1). Without the

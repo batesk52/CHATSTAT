@@ -112,8 +112,8 @@ PARAM_TOOLTIPS: dict[str, str] = {
         "gives two whole mains cycles and 0.1866 gives one.</p>"
         "<p>A large share can make the instrument miss its sample "
         "times.</p>"
-        "<p>Not measured: a cell with liquid, other intervals, 50 Hz "
-        "mains.</p></qt>"
+        "<p>Not measured: 50 Hz mains, and intervals outside 0.024 to "
+        "0.1 s.</p></qt>"
     ),
     SAMPLES_PER_POINT_KEY: (
         "<qt><p>A whole number from 2 up: the instrument takes this many "
@@ -206,6 +206,16 @@ def _share_problem(value: Any, _refusal: str) -> str:
     )
 
 
+def with_form_names(text: str) -> str:
+    """Put the names the form shows in place of the parameters' names."""
+    for name in (
+        SAMPLES_PER_POINT_KEY, ACQUISITION_FRAC_KEY, "t_interval", "e_step",
+        "scan_rate", "bw_hz",
+    ):
+        text = text.replace(name, PARAM_LABELS[name][0])
+    return text
+
+
 def _samples_problem(_value: Any, refusal: str) -> str:
     """The form's sentence for samples per point that cannot be used.
 
@@ -213,10 +223,10 @@ def _samples_problem(_value: Any, refusal: str) -> str:
     number of 2 or more, too fast for the t interval, does not divide it),
     so its own sentence is kept, with the names the form shows.
     """
-    shown = refusal.replace(
-        SAMPLES_PER_POINT_KEY, PARAM_LABELS[SAMPLES_PER_POINT_KEY][0]
-    ).replace("t_interval", PARAM_LABELS["t_interval"][0])
-    return f"{shown} Leave the field empty to store every sample."
+    return (
+        f"{with_form_names(refusal)} Leave the field empty to store every "
+        "sample."
+    )
 
 
 @dataclass(frozen=True)

@@ -153,6 +153,9 @@ class TechniqueConfig:
             position 15), ``"on_board"`` (RE/CE on position 16), or
             ``"manual"`` (operator-supplied per-step RE/CE within
             CH1–CH14).
+        mains_hz: The mains frequency an agent asked to cancel for this
+            run (0: none), so the window's switch can show it. ``None``
+            when it did not say. The run itself is set by ``params``.
     """
 
     technique: str
@@ -162,6 +165,7 @@ class TechniqueConfig:
     continuous: bool = False
     re_ce_channels: list[int] = field(default_factory=list)
     electrode_config_mode: str = "external"
+    mains_hz: Optional[int] = None
 
     def __post_init__(self) -> None:
         """Normalise technique + mode and populate / validate RE/CE.
