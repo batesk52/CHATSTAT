@@ -262,3 +262,112 @@ def test_a_sequence_with_it_off_is_as_before(
 
     assert asked == [] and KEY not in engine.started[0].params
     panel._on_stop()  # noqa: SLF001
+
+
+def test_the_alternating_ca_asks_when_a_round_no_longer_fits(
+    window, monkeypatch  # noqa: F811
+) -> None:
+    window._tech_panel.set_technique("ca_alt_mux")  # noqa: SLF001
+    window._tech_panel.set_params({"t_interval": 1.0})  # noqa: SLF001
+    _switch(window).set_mains_hz(60)
+    assert "Each visit takes 0.04 s longer." in _switch(window).note()
+
+    # The note follows the electrode table too.
+    window._wiring_panel.set_pairs(list(range(1, 9)), [15] * 8)  # noqa: SLF001
+    assert _switch(window).note().startswith("Not cancelled for this run.")
+    assert "Use a t interval of 1.2 s or more" in _switch(window).note()
+
+    asked = _answer(monkeypatch, "No")
+    window._on_start_measurement()  # noqa: SLF001
+    assert window._started == []  # noqa: SLF001
+    assert asked[0].startswith("Mains Noise Not Cancelled | Averaging")
+
+    _answer(monkeypatch, "Yes")
+    window._on_start_measurement()  # noqa: SLF001
+    (config,) = window._started  # noqa: SLF001
+    assert config.params["samples_per_visit"] == 1
+
+
+def test_a_sequence_asks_about_the_rounds_of_a_step(
+    qapp, tmp_path, boxes, monkeypatch  # noqa: F811
+) -> None:
+    step = _step("ca_alt_mux", t_interval=1.0)
+    step.channels = list(range(1, 9))
+    panel, engine = _panel(tmp_path, step)
+    panel.set_mains_provider(lambda: 60)
+    asked = _answer(monkeypatch, "Yes")
+
+    panel._on_run()  # noqa: SLF001
+
+    (text,) = asked
+    assert text.startswith("Mains Noise Not Cancelled | Step 1: Averaging")
+    assert engine.started[0].params.get("samples_per_visit", 1) == 1
+    assert "Mains" not in panel._progress_label.text()  # noqa: SLF001
+    panel._on_stop()  # noqa: SLF001
+
+
+def test_a_sequence_says_which_steps_run_with_other_settings(
+    qapp, tmp_path, boxes, monkeypatch  # noqa: F811
+) -> None:
+    ca = {"t_run": 2.0, "t_interval": 0.1}
+    panel, engine = _panel(
+        tmp_path, _step("swv", frequency=14.5), _step("ca", **ca, bw_hz=4),
+        _step("cv"), _step("eis"), _step("cv"),
+    )
+    asked = _answer(monkeypatch, "No")
+    panel.set_mains_provider(lambda: 60)
+
+    panel._on_run()  # noqa: SLF001
+
+    line = (
+        "Mains noise cancelling (60 Hz), steps as listed: "
+        "step 1 with Frequency 15 Hz; "
+        "step 2 with Samples per point 50, Max Bandwidth 400 Hz; "
+        "step 3, 5 with Measuring share 0.3657."
+    )
+    label = panel._progress_label  # noqa: SLF001
+    assert asked == [] and boxes == []
+    assert label.text() == f"Step 0 of 5. {line}"
+    assert engine.started[0].params["frequency"] == 15
+    engine.measurement_finished.emit(object())
+    assert label.text() == f"Step 1 of 5. {line}"
+    panel._on_stop()  # noqa: SLF001
+
+    panel.set_mains_provider(lambda: None)
+    panel._on_run()  # noqa: SLF001
+    assert label.text() == "Step 0 of 5"
+    panel._on_stop()  # noqa: SLF001
+
+
+@pytest.mark.parametrize("check", ["mains_notices", "left_over_notices"])
+def test_an_error_in_the_checks_before_run_is_shown(
+    qapp, tmp_path, boxes, monkeypatch, check  # noqa: F811
+) -> None:
+    def fails() -> list[str]:
+        raise ValueError("t_interval cannot be used")
+
+    panel, engine = _panel(tmp_path, _step("ca"))
+    monkeypatch.setattr(panel, check, fails)
+
+    panel._on_run()  # noqa: SLF001
+
+    assert boxes == [
+        "Invalid Sequence | Cannot start the sequence: "
+        "t_interval cannot be used"
+    ]
+    assert engine.started == [] and panel._runner is None  # noqa: SLF001
+
+
+def test_a_step_between_two_microseconds_can_still_be_run(
+    qapp, tmp_path, boxes, monkeypatch  # noqa: F811
+) -> None:
+    step = _step("ca", t_run=2.0, t_interval=0.0333333)
+    panel, engine = _panel(tmp_path, step)
+    panel.set_mains_provider(lambda: 60)
+    asked = _answer(monkeypatch, "Yes")
+
+    panel._on_run()  # noqa: SLF001
+
+    assert "Use 0.033333 s." in asked[0] and boxes == []
+    assert KEY not in engine.started[0].params
+    panel._on_stop()  # noqa: SLF001

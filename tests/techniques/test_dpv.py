@@ -78,3 +78,14 @@ def test_a_time_limit_sees_how_long_a_scan_takes() -> None:
     assert check_request("dpv", asked, [5], RequestLimits(1.0, 19.0)) == []
     (violation,) = check_request("dpv", asked, [5], RequestLimits(1.0, 18.0))
     assert violation.kind == "duration"
+
+
+@pytest.mark.parametrize("name", ["e_step", "e_pulse"])
+@pytest.mark.parametrize("value", [-0.05, 0.0])
+def test_the_step_and_the_pulse_have_no_sign(name: str, value: float) -> None:
+    """Section 14.35: both follow the direction of the scan."""
+    with pytest.raises(ValueError, match="E pulse.*without a sign"):
+        _lines({**_SCAN, name: value})
+    # A scan downwards takes the same two numbers.
+    down = {**_SCAN, "e_begin": 0.35, "e_end": -0.2}
+    assert "meas_loop_dpv p c 350m -200m 5m 50m 50m 40m" in _lines(down)

@@ -72,6 +72,7 @@ from src.techniques.mains import describe_cv_share
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     EIS_CURRENT_RANGES,
+    SAMPLES_PER_POINT_KEY,
     at_top_of_suggested_ranges,
     next_larger_current_range,
     next_larger_eis_range,
@@ -935,6 +936,7 @@ def cv_noise(
         c for c, q in per_channel.items() if q["verdict"] == "insufficient_data"
     ]
     noise_ok = not flagged
+    params = getattr(result, "params", None) or {}
     if noise_ok:
         # Say only what was judged: a channel with too few points is
         # neither clean nor noisy.
@@ -954,6 +956,14 @@ def cv_noise(
         note = " ".join(parts) or "No channel returned data to judge."
     elif not scattered:
         note = ""
+    elif samples := params.get(SAMPLES_PER_POINT_KEY):
+        note = (
+            f"Channel(s) {scattered} show an elevated ripple index. Every "
+            f"point is already the mean of {samples} fast samples, which "
+            "averages mains hum out when they cover whole mains cycles; a "
+            "lower bw_hz does not help. Look at the current range, the "
+            "connection and the cell."
+        )
     else:
         note = (
             f"Channel(s) {scattered} show an elevated ripple index — usually "
@@ -961,7 +971,6 @@ def cv_noise(
             "400 -> 40) and re-run at the SAME scan_rate/e_step; compare "
             "ripple_ratio to confirm it dropped."
         )
-    params = getattr(result, "params", None) or {}
     return {
         "noise_ok": noise_ok,
         "per_channel": per_channel,
@@ -1268,6 +1277,7 @@ class EngineAdapter:
         re_ce_channels: Optional[list[int]] = None,
         timeout: Optional[float] = None,
         mains_hz: Optional[int] = None,
+        asked_params: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """Run one measurement to completion and return a summary.
 
@@ -1289,6 +1299,8 @@ class EngineAdapter:
             mains_hz: The mains frequency the request asked to cancel, for
                 the window's switch to show. *params* already carry the
                 settings that do it.
+            asked_params: The parameters of the request, for the window's
+                form to show, when cancelling changed some of them.
 
         Returns:
             On success a compact summary dict (``ok=True``, technique,
@@ -1319,6 +1331,10 @@ class EngineAdapter:
         except ValueError as exc:
             return self._error(technique, str(exc))
         config.mains_hz = mains_hz
+        if asked_params is not None:
+            config.asked_params = {
+                **technique_params(technique), **asked_params
+            }
 
         # Operator limits: the whole request (defaults included) is checked
         # before any script exists. An over-limit request is refused, never

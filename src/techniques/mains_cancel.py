@@ -12,7 +12,8 @@ measures:
 - CV: the instrument measures over a whole number of mains cycles in every
   potential step (``acquisition_frac``). Step, scan rate and ranging stay.
 - The alternating CA: every visit to a channel takes as many of its 10 ms
-  samples as fill whole cycles (``samples_per_visit``).
+  samples as fill whole cycles (``samples_per_visit``), as long as a round of
+  all channels still fits in ``t_interval``.
 - SWV: nothing is averaged. The net current is the difference of two
   readings half a pulse period apart. When that time is a whole number of
   mains cycles, both readings hold the same hum and it cancels. That needs a
@@ -36,16 +37,20 @@ from typing import Any, Mapping, Optional
 from src.techniques.mains import (
     MAINS_FREQUENCIES,
     REMOVED,
+    covers_whole_cycles,
     cv_mains_share,
     cv_point_interval,
     hum_left_in_mean,
+    mains_cycles,
     positive_number,
 )
 from src.techniques.scripts import (
     ACQUISITION_FRAC_KEY,
     MIN_SAMPLE_INTERVAL_US,
     SAMPLES_PER_POINT_KEY,
+    alternating_round_s,
     technique_params,
+    validate_acquisition_frac,
     validate_samples_per_point,
 )
 
@@ -120,11 +125,36 @@ def _ca_samples(t_interval: float, mains_hz: int) -> Optional[int]:
     return None
 
 
+def _keep_ca_share(
+    share: float, t_interval: float, mains_hz: int
+) -> tuple[dict[str, Any], str]:
+    """Leave a CA with a measuring share of its own as it is.
+
+    The share was chosen for the whole interval. With fast samples added it
+    would apply to each of those instead.
+    """
+    cycles = mains_cycles(share, t_interval, mains_hz)
+    covers = (
+        f"The {ACQUISITION_FRAC_KEY} of {share:g} measures over "
+        f"{_cycles(round(cycles, 2))} of {mains_hz} Hz in each t_interval"
+    )
+    if covers_whole_cycles(cycles):
+        return {}, f"{covers}, which averages it out. Nothing is changed."
+    raise ValueError(
+        f"{covers}, and that does not average the hum out. It was set for "
+        "the whole t_interval, so no fast samples are added to it. Without "
+        "it the settings are picked for you."
+    )
+
+
 def _cancel_ca(
     full: Mapping[str, Any], mains_hz: int
 ) -> tuple[dict[str, Any], str]:
     t_interval = positive_number(full, "t_interval")
     own = validate_samples_per_point("ca", dict(full))
+    share = validate_acquisition_frac("ca", dict(full))
+    if own is None and share is not None:
+        return _keep_ca_share(share, t_interval, mains_hz)
     changed: dict[str, Any] = {}
     if own is not None:
         if hum_left_in_mean(own, t_interval / own, mains_hz) > REMOVED:
@@ -146,6 +176,15 @@ def _cancel_ca(
                 f"{mains_hz} Hz cycles. Use {' or '.join(near)}."
             )
         changed[SAMPLES_PER_POINT_KEY] = samples
+        try:
+            validate_samples_per_point("ca", {**full, **changed})
+        except ValueError:
+            # The samples were picked for the nearest whole microsecond.
+            raise ValueError(
+                f"A t_interval of {t_interval:.9g} s is not a whole number "
+                "of microseconds, and averaging needs one. Use "
+                f"{round(t_interval, 6)!r} s."
+            ) from None
     bandwidth = _with_bandwidth(full, changed)
     return changed, (
         f"Each point is the mean of {samples} fast samples over "
@@ -166,8 +205,39 @@ def _cancel_cv(
     )
 
 
+def _longer_rounds(
+    full: Mapping[str, Any], samples: int, n_channels: int
+) -> str:
+    """Say what more samples per visit do to the time of a round.
+
+    Raises:
+        ValueError: If the round fits in ``t_interval`` as asked and not
+            with *samples*; the message names what fits.
+    """
+    t_interval = positive_number(full, "t_interval") + 1e-9
+    more = {**full, "samples_per_visit": samples}
+    before = alternating_round_s(dict(full), n_channels)
+    now = alternating_round_s(more, n_channels)
+    if now <= t_interval:
+        return ""
+    if before > t_interval:
+        return (
+            f" A round takes {now:g} s instead of {before:g} s, both longer "
+            "than t_interval, so the run takes longer too."
+        )
+    least = math.ceil(round(now * 1e3, 6)) / 1e3
+    fits = int(t_interval / alternating_round_s(more, 1))
+    fewer = f", or measure {fits} channel(s) at most" if fits else ""
+    raise ValueError(
+        f"Averaging the hum out takes {samples} samples per channel visit, "
+        f"and a round of {n_channels} channel(s) then takes {now:g} s, "
+        f"longer than the t_interval of {full['t_interval']:g} s. Use a "
+        f"t_interval of {least:g} s or more{fewer}."
+    )
+
+
 def _cancel_ca_alt_mux(
-    full: Mapping[str, Any], mains_hz: int
+    full: Mapping[str, Any], mains_hz: int, n_channels: Optional[int]
 ) -> tuple[dict[str, Any], str]:
     asked = int(positive_number(full, "samples_per_visit"))
     samples = max(asked, _LEAST_VISIT_SAMPLES)
@@ -179,6 +249,8 @@ def _cancel_ca_alt_mux(
         changed["samples_per_visit"] = samples
         added = (samples - asked) * _VISIT_SAMPLE_S
         longer = f" Each visit takes {added:g} s longer."
+        if n_channels:
+            longer += _longer_rounds(full, samples, n_channels)
     bandwidth = _with_bandwidth(full, changed)
     return changed, (
         f"Each channel visit is the mean of {samples} samples over "
@@ -249,7 +321,11 @@ CANCEL_TECHNIQUES = tuple(_CANCEL)
 
 
 def cancel_mains(
-    technique: str, params: Mapping[str, Any], mains_hz: int
+    technique: str,
+    params: Mapping[str, Any],
+    mains_hz: int,
+    *,
+    n_channels: Optional[int] = None,
 ) -> MainsSettings:
     """Return the settings that run *technique* without mains hum.
 
@@ -257,6 +333,9 @@ def cancel_mains(
         technique: Technique identifier (any case).
         params: The parameters asked for. A missing one has its default.
         mains_hz: One of ``mains.MAINS_FREQUENCIES``.
+        n_channels: How many channels the run measures. The alternating CA
+            needs it to tell whether a round with more samples still fits in
+            ``t_interval``; left out, that is not checked.
 
     Raises:
         ValueError: If *mains_hz* is not one of those. Settings that cannot
@@ -278,16 +357,23 @@ def cancel_mains(
             f"{technique.upper()} runs as set: there is nothing to average "
             f"in it. Hum shows mainly in points close to {mains_hz} Hz.",
         )
+    rounds = (n_channels,) if cancel is _cancel_ca_alt_mux else ()
     try:
         changed, message = cancel(
-            {**technique_params(technique), **asked}, mains_hz
+            {**technique_params(technique), **asked}, mains_hz, *rounds
         )
     except ValueError as exc:
         return MainsSettings(NOT_POSSIBLE, asked, {}, str(exc))
     return MainsSettings(CANCELS, {**asked, **changed}, changed, message)
 
 
-def not_cancelled(technique: str, params: Mapping[str, Any], mains_hz: int) -> str:
+def not_cancelled(
+    technique: str,
+    params: Mapping[str, Any],
+    mains_hz: int,
+    *,
+    n_channels: Optional[int] = None,
+) -> str:
     """Say why a run cannot be kept free of hum ("" when it can)."""
-    settings = cancel_mains(technique, params, mains_hz)
+    settings = cancel_mains(technique, params, mains_hz, n_channels=n_channels)
     return settings.message if settings.state == NOT_POSSIBLE else ""

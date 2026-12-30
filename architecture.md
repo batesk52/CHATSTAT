@@ -150,8 +150,8 @@ Embedded language-model agent.
 #### `mains_cancel.py`
 **Purpose:** Mains noise cancelling, the one switch for all techniques
 **Interfaces:**
-- `cancel_mains(technique, params, mains_hz) -> MainsSettings` - the settings to run, those that were changed, a sentence for the person and a state: `cancels`, `not_possible` (nothing near the asked settings works; they are returned unchanged) or `not_used` (EIS). CA gets `samples_per_point`, a CV `acquisition_frac` (its step, scan rate and ranging stay), the alternating CA `samples_per_visit`, SWV a frequency of mains / 2n within 5% of the asked one. It never replaces a number of samples the person set
-- `not_cancelled(technique, params, mains_hz)` - the reason only, for the question before a run
+- `cancel_mains(technique, params, mains_hz, *, n_channels=None) -> MainsSettings` - the settings to run, those that were changed, a sentence for the person and a state: `cancels`, `not_possible` (nothing near the asked settings works; they are returned unchanged) or `not_used` (EIS). CA gets `samples_per_point`, a CV `acquisition_frac` (its step, scan rate and ranging stay), the alternating CA `samples_per_visit`, SWV a frequency of mains / 2n within 5% of the asked one. It never replaces a number of samples the person set and adds none to a CA with its own `acquisition_frac`. With `n_channels` the alternating CA is `not_possible` when a round that fitted in `t_interval` no longer would (`scripts.alternating_round_s`, which `generate` paces the rounds with)
+- `not_cancelled(technique, params, mains_hz, *, n_channels=None)` - the reason only, for the question before a run
 
 ### Module: `data`
 

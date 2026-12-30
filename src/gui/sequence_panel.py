@@ -42,6 +42,7 @@ from src.data.presets import PresetManager
 from src.data.sequence import Sequence, SequenceStep
 from src.engine.sequence_runner import SequenceRunner
 from src.gui.parameter_form import (
+    PARAM_LABELS,
     left_over_notice,
     optional_param_problem,
     with_form_names,
@@ -119,6 +120,8 @@ class SequencePanel(QWidget):
         self._runner: Optional[SequenceRunner] = None
         self._start_guard: Optional[Callable[[], Optional[str]]] = None
         self._mains_provider: Callable[[], Optional[int]] = lambda: None
+        # What the mains switch changed in the running sequence, or "".
+        self._mains_line = ""
         self._setup_ui()
         self._update_buttons(running=False)
 
@@ -235,6 +238,7 @@ class SequencePanel(QWidget):
         layout.addLayout(run_row)
 
         self._progress_label = QLabel("Idle")
+        self._progress_label.setWordWrap(True)
         self._progress_label.setStyleSheet(
             "color: #888; font-size: 11px;"
         )
@@ -315,7 +319,12 @@ class SequencePanel(QWidget):
             step = widget.step()
             params = step.params
             if mains_hz is not None:
-                params = cancel_mains(step.technique, params, mains_hz).params
+                params = cancel_mains(
+                    step.technique,
+                    params,
+                    mains_hz,
+                    n_channels=len(step.channels),
+                ).params
             notice = left_over_notice(step.technique, params)
             if notice:
                 notices.append(f"Step {index}: {notice}")
@@ -327,7 +336,12 @@ class SequencePanel(QWidget):
         if mains_hz is None:
             return []
         reasons = [
-            not_cancelled(step.technique, step.params, mains_hz)
+            not_cancelled(
+                step.technique,
+                step.params,
+                mains_hz,
+                n_channels=len(step.channels),
+            )
             for step in (widget.step() for widget in self._step_widgets())
         ]
         return [
@@ -335,6 +349,40 @@ class SequencePanel(QWidget):
             for index, reason in enumerate(reasons, start=1)
             if reason
         ]
+
+    @staticmethod
+    def mains_changes(sequence: Sequence, mains_hz: Optional[int]) -> str:
+        """Say which steps the mains switch runs with other settings.
+
+        Returns:
+            One line, or ``""`` when every step runs as it is set.
+        """
+        if mains_hz is None:
+            return ""
+        steps_with: dict[str, list[str]] = {}
+        for index, step in enumerate(sequence.steps, start=1):
+            changed = cancel_mains(
+                step.technique,
+                step.params,
+                mains_hz,
+                n_channels=len(step.channels),
+            ).changed
+            if changed:
+                settings = ", ".join(
+                    f"{PARAM_LABELS[name][0]} {value:g} "
+                    f"{PARAM_LABELS[name][1]}".strip()
+                    for name, value in changed.items()
+                )
+                steps_with.setdefault(settings, []).append(str(index))
+        if not steps_with:
+            return ""
+        # The label before it counts runs, which repeats make more than steps.
+        return f"Mains noise cancelling ({mains_hz} Hz), steps as listed: " + (
+            "; ".join(
+                f"step {', '.join(steps)} with {settings}"
+                for settings, steps in steps_with.items()
+            )
+        ) + "."
 
     def load_sequence(self, sequence: Sequence) -> None:
         """Replace the stack with a sequence's steps.
@@ -567,16 +615,17 @@ class SequencePanel(QWidget):
             return
         problem = self.step_problem()
         if problem:
-            QMessageBox.warning(
-                self,
-                "Invalid Sequence",
-                f"Cannot start the sequence: {problem}",
-            )
+            self._refuse_sequence(problem)
             return
-        for title, notices in (
-            ("Mains Noise Not Cancelled", self.mains_notices()),
-            ("Samples Will Be Left Out", self.left_over_notices()),
-        ):
+        try:
+            questions = (
+                ("Mains Noise Not Cancelled", self.mains_notices()),
+                ("Samples Will Be Left Out", self.left_over_notices()),
+            )
+        except (TypeError, ValueError) as exc:
+            self._refuse_sequence(exc)
+            return
+        for title, notices in questions:
             if not notices:
                 continue
             more = len(notices) - _MAX_STEPS_NAMED
@@ -612,6 +661,7 @@ class SequencePanel(QWidget):
             else (None, False)
         )
 
+        mains_hz = self._mains_provider()
         try:
             runner = SequenceRunner.from_sequence(
                 self._engine,
@@ -621,14 +671,10 @@ class SequencePanel(QWidget):
                 base_export_dir=base_export_dir,
                 auto_save_all=auto_save_all,
                 parent=self,
-                mains_hz=self._mains_provider(),
+                mains_hz=mains_hz,
             )
         except (KeyError, ValueError) as exc:
-            QMessageBox.warning(
-                self,
-                "Invalid Sequence",
-                f"Cannot start the sequence: {exc}",
-            )
+            self._refuse_sequence(exc)
             return
 
         runner.sequence_progress.connect(self._on_progress)
@@ -637,11 +683,20 @@ class SequencePanel(QWidget):
         self._runner = runner
 
         self._update_buttons(running=True)
-        self._progress_label.setText(
-            f"Step 0 of {runner.total_steps}"
-        )
+        self._mains_line = self.mains_changes(sequence, mains_hz)
+        if self._mains_line:
+            logger.info("Sequence: %s", self._mains_line)
+        self._on_progress(0, runner.total_steps)
         self.sequence_started.emit()
         runner.start()
+
+    def _refuse_sequence(self, reason: object) -> None:
+        """Say why the sequence cannot be started."""
+        QMessageBox.warning(
+            self,
+            "Invalid Sequence",
+            f"Cannot start the sequence: {reason}",
+        )
 
     @pyqtSlot()
     def _on_stop(self) -> None:
@@ -665,7 +720,11 @@ class SequencePanel(QWidget):
     @pyqtSlot(int, int)
     def _on_progress(self, completed: int, total: int) -> None:
         """Update the progress label as each step completes."""
-        self._progress_label.setText(f"Step {completed} of {total}")
+        self._progress_label.setText(
+            f"Step {completed} of {total}. {self._mains_line}"
+            if self._mains_line
+            else f"Step {completed} of {total}"
+        )
 
     @pyqtSlot()
     def _on_finished(self) -> None:

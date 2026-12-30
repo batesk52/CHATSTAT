@@ -10,8 +10,9 @@ the engine's single-run guard is honoured.
 Design (see ``architecture.md`` -> "Preset Sequencer"):
 
 * The whole queue is resolved (and therefore validated by
-  ``TechniqueConfig.__post_init__``) up front in :meth:`from_sequence`, so
-  a per-electrode-pairing step with no usable RE/CE pairing fails before step 0 launches
+  ``TechniqueConfig.__post_init__``) up front in :meth:`from_sequence`, and
+  the script of every step is generated once, so a step with no usable RE/CE
+  pairing or with a DPV pulse that does not fit fails before step 0 launches
   rather than mid-run.
 * A step's ``repeat`` is expanded into that many queue entries; the
   step's ``delay_s`` is applied only AFTER the last repeat, inserted via
@@ -46,6 +47,7 @@ from src.data.models import AutoSaveConfig, TechniqueConfig
 from src.data.presets import PresetManager
 from src.data.sequence import Sequence, build_config
 from src.techniques.mains_cancel import cancel_mains
+from src.techniques.scripts import generate
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +73,26 @@ class _QueueEntry:
 
     config: TechniqueConfig
     delay_s: float = 0.0
+
+
+def _check_script(number: int, config: TechniqueConfig) -> None:
+    """Generate the script of a step and drop it.
+
+    Raises:
+        ValueError: If there is none, with the number of the step.
+    """
+    try:
+        # A copy of the parameters: generate() may add to them.
+        generate(
+            config.technique,
+            dict(config.params),
+            config.channels,
+            re_ce_channels=config.re_ce_channels or None,
+        )
+    except Exception as exc:  # noqa: BLE001 - as the engine does
+        raise ValueError(
+            f"Step {number} ({config.technique.upper()}): {exc}"
+        ) from exc
 
 
 class SequenceRunner(QObject):
@@ -180,7 +202,8 @@ class SequenceRunner(QObject):
         Raises:
             KeyError: If a step references an unknown preset name.
             ValueError: If a resolved step fails ``TechniqueConfig``
-                validation (e.g. a per-electrode pairing with no RE/CE pairing).
+                validation (e.g. a per-electrode pairing with no RE/CE pairing)
+                or no script can be generated for it.
         """
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         seq_dir = (
@@ -191,7 +214,7 @@ class SequenceRunner(QObject):
         any_auto_save = False
 
         queue: list[_QueueEntry] = []
-        for step in sequence.steps:
+        for number, step in enumerate(sequence.steps, start=1):
             # Embedded steps carry their own config; only legacy
             # reference steps still need the preset store.
             preset = None
@@ -210,9 +233,14 @@ class SequenceRunner(QObject):
                     config = replace(
                         config,
                         params=cancel_mains(
-                            config.technique, config.params, mains_hz
+                            config.technique,
+                            config.params,
+                            mains_hz,
+                            n_channels=len(config.channels),
                         ).params,
                     )
+                if rep == 0:
+                    _check_script(number, config)
                 if seq_dir is not None and auto_save_all:
                     config.auto_save = AutoSaveConfig(
                         enabled=True,

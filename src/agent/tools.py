@@ -40,6 +40,7 @@ from src.agent.setup_wiring import (
 )
 from src.techniques.mains import MAINS_FREQUENCIES
 from src.techniques.mains_cancel import (
+    CANCEL_TECHNIQUES,
     CANCELS,
     NOT_POSSIBLE,
     NOT_USED,
@@ -228,8 +229,9 @@ def _acquisition_frac_prop() -> dict[str, Any]:
             "large share leaves less time for the rest of each "
             "interval and can make the instrument miss its sample times: "
             "after a run with this set, look in range_status for points "
-            "with the status timing_not_met. Set it only when the user "
-            "asks."
+            "with the status timing_not_met. Given without "
+            "samples_per_point, it is kept as it is: mains noise cancelling "
+            "then adds no fast samples. Set it only when the user asks."
         ),
     }
 
@@ -261,7 +263,9 @@ _MAINS_HOW = {
     "ca": (
         "Every stored point is then the mean of many fast samples over a "
         "whole number of mains cycles. It sets samples_per_point and raises "
-        "a bw_hz under 400 to 400, which the fast samples need."
+        "a bw_hz under 400 to 400, which the fast samples need. A request "
+        "with its own acquisition_frac keeps that instead, and is refused "
+        "when the share does not cover whole mains cycles."
     ),
     "swv": (
         "The hum cancels between the two halves of a pulse when half a "
@@ -294,11 +298,15 @@ def _mains_prop(technique: str) -> dict[str, Any]:
             f"or 50. {_MAINS_HOW[technique]} The result's "
             "'mains_cancelling' says what was changed: always tell the user "
             "the settings that were used. Left out, the window's own Mains "
-            "noise cancelling switch decides (60 Hz unless the user picked "
-            "something else); 0 runs without it. Give it when the user asks "
-            "for a run without hum or ripple. The run is refused when no "
-            "settings near the asked ones do it; the message says which "
-            "would. The switch in the window then shows what you gave here."
+            "noise cancelling switch decides (60 Hz unless the user or an "
+            "earlier mains_hz set something else), and when it is off, "
+            "'mains_cancelling' says so; 0 runs without it. Give it when the "
+            "user asks for a run without hum or ripple. The run is refused "
+            "when no settings near the asked ones do it; the message says "
+            "which would. The switch in the window then shows what you gave "
+            "here and stays there for every later run, the user's own "
+            "included, until it is changed. That holds for 0 too: after a "
+            "comparison run with 0, give the next run 60 (or 50) again."
         ),
     }
 
@@ -317,8 +325,8 @@ def _apply_mains(
     by the switch, it runs as requested and the result says so.
 
     Returns:
-        ``(arguments, what was done)``; the second is ``None`` when neither
-        asks for it, and for a technique it does nothing for.
+        ``(arguments, what was done)``; the second is ``None`` when the
+        request says 0, and for a technique it does nothing for.
 
     Raises:
         ValueError: If ``mains_hz`` is not a frequency offered, comes with
@@ -344,7 +352,18 @@ def _apply_mains(
                 "out. Nothing was run."
             )
     if not mains_hz:
-        return args, None
+        if asked is not None or technique not in CANCEL_TECHNIQUES:
+            return args, None
+        return args, {
+            MAINS_ARG: 0,
+            "set_by": "the window's switch",
+            "cancelled": False,
+            "changed": {},
+            "note": (
+                "Mains noise cancelling is off: nothing was changed to keep "
+                "mains hum out of this run."
+            ),
+        }
     settings = cancel_mains(technique, args, mains_hz)
     if settings.state == NOT_USED:
         return args, None
@@ -1050,10 +1069,13 @@ def _make_measurement_handler(
         # the window's switch can show it. Left out, the switch stays.
         asked = args.get(MAINS_ARG)
         shown = {} if asked is None else {MAINS_ARG: asked}
+        requested = {k: v for k, v in args.items() if k != MAINS_ARG}
         try:
             args, mains = _apply_mains(technique, args, mains_switch())
         except ValueError as exc:
             return {"ok": False, "technique": technique, "error": str(exc)}
+        if args != requested:
+            shown["asked_params"] = requested
         result = await runner(
             args,
             channels=channels,

@@ -82,6 +82,7 @@ class MainsSwitch(QWidget):
         layout.addWidget(self._note)
         self._technique = ""
         self._params: dict[str, Any] = {}
+        self._n_channels: Optional[int] = None
         self._combo.currentIndexChanged.connect(self._on_changed)
         self._update_note()
 
@@ -110,12 +111,25 @@ class MainsSwitch(QWidget):
         self._technique, self._params = technique, dict(params)
         self._update_note()
 
+    def set_channel_count(self, n_channels: int) -> None:
+        """Say how many channels the run measures (0: not known yet).
+
+        The alternating CA visits all of them within one t interval.
+        """
+        self._n_channels = n_channels or None
+        self._update_note()
+
     def settings(self) -> Optional[MainsSettings]:
         """Return the settings to run for the last :meth:`show_for`."""
         mains_hz = self.mains_hz()
         if mains_hz is None or not self._technique:
             return None
-        return cancel_mains(self._technique, self._params, mains_hz)
+        return cancel_mains(
+            self._technique,
+            self._params,
+            mains_hz,
+            n_channels=self._n_channels,
+        )
 
     def _on_changed(self, _index: int) -> None:
         self._update_note()
